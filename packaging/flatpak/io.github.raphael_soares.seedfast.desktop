@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=seedfast
+GenericName=BitTorrent Client
+Comment=Download and seed torrents from magnet links and .torrent files
+Exec=seedfast-gui %u
+Icon=io.github.raphael_soares.seedfast
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+Keywords=torrent;magnet;bittorrent;download;seed;
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;
+StartupWMClass=io.github.raphael_soares.seedfast

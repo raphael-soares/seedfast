@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.raphael_soares.seedfast</id>
+  <name>seedfast</name>
+  <summary>Download and seed torrents from the tray</summary>
+  <url type="homepage">https://github.com/raphael-soares/seedfast</url>
+  <url type="bugtracker">https://github.com/raphael-soares/seedfast/issues</url>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.raphael_soares">
+    <name>Raphael Soares</name>
+  </developer>
+  <description>
+    <p>A BitTorrent client with its own engine built in, so there is no separate server to set up. It lives in the tray, opens magnet links and .torrent files, and shows downloads and seeding with files, trackers and peers one click away.</p>
+    <p>It also speaks a subset of the qBittorrent Web API, so tools such as Radarr and Sonarr can use it as a download client, and it can import torrents from qBittorrent.</p>
+  </description>
+  <launchable type="desktop-id">io.github.raphael_soares.seedfast.desktop</launchable>
+  <icon type="stock">io.github.raphael_soares.seedfast</icon>
+  <categories>
+    <category>Network</category>
+    <category>FileTransfer</category>
+    <category>P2P</category>
+  </categories>
+  <provides>
+    <binary>seedfast</binary>
+    <binary>seedfast-gui</binary>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-18"/>
+  </releases>
+</component>
