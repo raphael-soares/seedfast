@@ -154,19 +154,14 @@ impl Config {
         Ok(config)
     }
 
-    /// Writes a temporary file and renames it over the old one, so a crash
-    /// never leaves half a config.
+    /// Replaced whole, so a crash never leaves half a config.
     ///
     /// # Errors
     /// The folder or the file cannot be written.
     pub fn save(&self, paths: &Paths) -> Result<(), ConfigError> {
         let path = paths.config_file();
-        let dir = paths.config_dir();
-        std::fs::create_dir_all(&dir).map_err(|err| ConfigError::io(&dir, &err))?;
         let text = toml::to_string(self).map_err(|err| ConfigError::Parse(err.to_string()))?;
-        let temp = path.with_extension("toml.tmp");
-        std::fs::write(&temp, text).map_err(|err| ConfigError::io(&temp, &err))?;
-        std::fs::rename(&temp, &path).map_err(|err| ConfigError::io(&path, &err))
+        fastframe_file::write(&path, text).map_err(|err| ConfigError::io(&path, &err))
     }
 
     /// Where new torrents go when their category names no folder.

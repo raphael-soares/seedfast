@@ -6,4 +6,5 @@ pub mod magnet;
 pub mod model;
 pub mod paths;
 pub mod secret;
+pub mod store;
 pub mod torrent_file;

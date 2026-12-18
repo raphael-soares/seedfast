@@ -3600,6 +3600,7 @@ dependencies = [
 name = "seedfast-core"
 version = "0.1.0"
 dependencies = [
+ "fastframe-file",
  "getrandom 0.4.4",
  "hex",
  "jiff 0.2.46",

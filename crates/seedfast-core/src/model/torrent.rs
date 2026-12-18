@@ -169,7 +169,7 @@ pub struct Torrent {
     pub num_leechs: u64,
     pub category: String,
     pub tags: Vec<String>,
-    pub added_on: Option<Timestamp>,
+    pub added_on: Timestamp,
     pub completion_on: Option<Timestamp>,
     pub save_path: PathBuf,
     /// The torrent's folder for a multi-file torrent, its file otherwise.
