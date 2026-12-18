@@ -16,7 +16,7 @@
 - No em or en dashes anywhere (code, comments, docs, commits).
 - Comments default to zero; see the `comentarios` skill. Structural decisions go in `docs/adr/`.
 - Commits follow Conventional Commits and carry no `Co-Authored-By`; lefthook enforces both.
-- Tests assert observable behaviour (see the `testes` skill). API tests run against the fake engine and the recorded fixtures in `crates/seedfast-core/tests/fixtures/`.
+- Tests assert observable behaviour (see the `testes` skill). API tests run against the fake engine and the fixtures recorded from a real engine in `crates/seedfast-testkit/fixtures/`.
 - Definition of done: `just check` is green and the new behaviour has a test.
 - The generic GUI code (theme, icons, widgets, instance, window state) is copied from syncfast, not shared through a crate (ADR 0001). A fix in one copy is ported by hand to the other.
 

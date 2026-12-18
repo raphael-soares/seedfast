@@ -7,9 +7,15 @@ license.workspace = true
 publish = false
 
 [dependencies]
+log.workspace = true
+serde.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 cargo_metadata.workspace = true
+seedfast-testkit = { path = "../seedfast-testkit" }
 
 [lints]
 workspace = true
