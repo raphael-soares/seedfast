@@ -54,7 +54,8 @@ impl Paths {
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
-        let sandboxed = lookup("FLATPAK_ID").is_some_and(|id| !id.is_empty());
+        let flatpak_id = lookup("FLATPAK_ID").filter(|id| !id.is_empty());
+        let sandboxed = flatpak_id.is_some();
         let xdg = |key: &str| {
             if sandboxed {
                 absolute(&format!("HOST_{key}"))
@@ -67,7 +68,11 @@ impl Paths {
             config_home: xdg("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
             state_home: xdg("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local/state")),
             data_home: xdg("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")),
-            runtime_dir: absolute("XDG_RUNTIME_DIR"),
+            // The sandbox keeps only this folder across the instances of the app.
+            runtime_dir: absolute("XDG_RUNTIME_DIR").map(|dir| match &flatpak_id {
+                Some(id) => dir.join("app").join(id),
+                None => dir,
+            }),
             download_dir: absolute("XDG_DOWNLOAD_DIR").unwrap_or_else(|| home.join("Downloads")),
             home,
         })
@@ -179,6 +184,22 @@ mod tests {
 
         assert_eq!(paths.config_dir(), Path::new("/home/ada/.config/seedfast"));
         assert_eq!(paths.state_dir(), Path::new("/srv/state/seedfast"));
+    }
+
+    #[test]
+    fn inside_flatpak_the_socket_is_in_the_shared_app_folder() {
+        let vars = [
+            ("FLATPAK_ID", "io.github.raphael_soares.seedfast"),
+            ("HOME", "/home/ada"),
+            ("XDG_RUNTIME_DIR", "/run/user/1000"),
+        ];
+
+        let paths = Paths::from_lookup(lookup(&vars)).unwrap();
+
+        assert_eq!(
+            paths.control_socket(),
+            Path::new("/run/user/1000/app/io.github.raphael_soares.seedfast/seedfast/control.sock")
+        );
     }
 
     #[test]
