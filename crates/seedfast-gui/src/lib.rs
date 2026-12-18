@@ -1,1 +1,11 @@
 //! The window and the tray.
+
+pub mod app;
+pub mod appearance;
+pub mod backend;
+pub mod gui_state;
+pub mod icons;
+pub mod instance;
+pub mod snapshot;
+pub mod theme;
+pub mod ui;
