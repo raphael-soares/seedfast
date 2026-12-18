@@ -5,6 +5,7 @@
 mod add;
 mod relocate;
 pub mod state;
+pub mod ticker;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
