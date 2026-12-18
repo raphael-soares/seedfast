@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod add;
+pub mod alerts;
 pub mod api;
 pub mod config;
 pub mod detail;
