@@ -223,7 +223,8 @@ impl Engine {
     /// unreadable persistence).
     pub async fn start(paths: &Paths, config: &Config) -> Result<Self, EngineError> {
         let store_path = paths.store_file();
-        let store = Store::load(&store_path)?;
+        let mut store = Store::load(&store_path)?;
+        store.fold_checkpoints();
         let engine_dir = paths.engine_dir();
         std::fs::create_dir_all(&engine_dir)
             .map_err(|err| EngineError::Start(format!("{}: {err}", engine_dir.display())))?;
@@ -268,6 +269,7 @@ impl Engine {
                 fetches: Mutex::new(HashMap::new()),
             }),
         };
+        engine.recover().await;
         engine.adopt_unknown(Timestamp::now())?;
         let pending: Vec<String> = engine.store().pending.keys().cloned().collect();
         for hash in pending {
@@ -317,21 +319,33 @@ impl Engine {
     }
 
     fn adopt_unknown(&self, now: Timestamp) -> Result<(), EngineError> {
-        let hashes: Vec<String> = self
+        let held: HashSet<String> = self
             .handles()
             .iter()
             .map(|handle| handle.info_hash().as_string())
             .collect();
-        let added = {
+        {
             let mut store = self.store();
-            let before = store.entries.len();
-            for hash in &hashes {
-                store.pending.remove(hash);
-                store.entry_or_default(hash, now);
+            let store = &mut *store;
+            for hash in &held {
+                let pending = store.pending.remove(hash);
+                store
+                    .entries
+                    .entry(hash.clone())
+                    .or_insert_with(|| match pending {
+                        Some(pending) => {
+                            Self::new_entry(pending.category, pending.tags, pending.added_on)
+                        }
+                        None => Self::new_entry(String::new(), BTreeSet::new(), now),
+                    });
             }
-            store.entries.len() != before
-        };
-        if added { self.save() } else { Ok(()) }
+            store.entries.retain(|hash, _| {
+                held.contains(hash)
+                    || store.pending.contains_key(hash)
+                    || store.recovering.contains_key(hash)
+            });
+        }
+        self.save()
     }
 
     /// The engine holds this torrent, or is fetching its metadata.
@@ -472,14 +486,36 @@ impl Engine {
     /// totals, before something resets them (stop, move, recheck, exit).
     fn fold_counters(&self, handle: &ManagedTorrent) {
         let stats = handle.stats();
-        let Some(live) = stats.live.as_ref() else {
-            return;
-        };
         let hash = handle.info_hash().as_string();
         let mut store = self.store();
         let entry = store.entry_or_default(&hash, Timestamp::now());
-        entry.uploaded_base += stats.uploaded_bytes;
-        entry.downloaded_base += live.snapshot.fetched_bytes;
+        let (uploaded, downloaded) = stats
+            .live
+            .as_ref()
+            .map_or((entry.uploaded_live, entry.downloaded_live), |live| {
+                (stats.uploaded_bytes, live.snapshot.fetched_bytes)
+            });
+        entry.uploaded_base += uploaded;
+        entry.downloaded_base += downloaded;
+        entry.uploaded_live = 0;
+        entry.downloaded_live = 0;
+    }
+
+    /// Notes the running counters in the store, so a kill loses none of
+    /// them: the next start folds them into the totals.
+    pub(crate) fn checkpoint_counters(&self) {
+        let handles = self.handles();
+        let mut store = self.store();
+        for handle in &handles {
+            let stats = handle.stats();
+            let Some(live) = stats.live.as_ref() else {
+                continue;
+            };
+            if let Some(entry) = store.entries.get_mut(&handle.info_hash().as_string()) {
+                entry.uploaded_live = stats.uploaded_bytes;
+                entry.downloaded_live = live.snapshot.fetched_bytes;
+            }
+        }
     }
 
     /// # Errors
@@ -523,7 +559,7 @@ impl Engine {
 
     /// Removes the torrents, and their files with `with_files`. Files that
     /// were already gone or could not be removed do not stop the removal;
-    /// they come back as a warning.
+    /// they come back as a warning. The store is saved however it ends.
     ///
     /// # Errors
     /// A hash is unknown, or librqbit keeps a torrent it could not remove.
@@ -532,10 +568,40 @@ impl Engine {
         hashes: &[String],
         with_files: bool,
     ) -> Result<Option<String>, EngineError> {
-        let mut already_gone = 0;
-        let mut left_behind = 0;
+        let mut tally = Leftovers::default();
+        let outcome = self.delete_each(hashes, with_files, &mut tally).await;
+        let saved = self.save();
+        outcome?;
+        saved?;
+        let mut warnings = Vec::new();
+        if tally.already_gone > 0 {
+            warnings.push(format!("{} file(s) were already gone", tally.already_gone));
+        }
+        if tally.left_behind > 0 {
+            warnings.push(format!(
+                "{} file(s) could not be removed",
+                tally.left_behind
+            ));
+        }
+        Ok((!warnings.is_empty()).then(|| warnings.join("; ")))
+    }
+
+    async fn delete_each(
+        &self,
+        hashes: &[String],
+        with_files: bool,
+        tally: &mut Leftovers,
+    ) -> Result<(), EngineError> {
         for hash in hashes {
-            if self.store().pending.remove(hash).is_some() {
+            let was_pending = {
+                let mut store = self.store();
+                let was_pending = store.pending.remove(hash).is_some();
+                if was_pending {
+                    store.entries.remove(hash);
+                }
+                was_pending
+            };
+            if was_pending {
                 if let Some(fetch) = lock(&self.inner.fetches).remove(hash) {
                     fetch.abort();
                 }
@@ -547,7 +613,7 @@ impl Engine {
             } else {
                 Vec::new()
             };
-            already_gone += files.iter().filter(|file| !file.exists()).count();
+            tally.already_gone += files.iter().filter(|file| !file.exists()).count();
             let id = handle.info_hash();
             drop(handle);
             if let Err(err) = self
@@ -561,18 +627,10 @@ impl Engine {
                 }
                 log::warn!("{hash} removed with an error: {err:#}");
             }
-            left_behind += files.iter().filter(|file| file.exists()).count();
+            tally.left_behind += files.iter().filter(|file| file.exists()).count();
             self.store().entries.remove(hash);
         }
-        self.save()?;
-        let mut warnings = Vec::new();
-        if already_gone > 0 {
-            warnings.push(format!("{already_gone} file(s) were already gone"));
-        }
-        if left_behind > 0 {
-            warnings.push(format!("{left_behind} file(s) could not be removed"));
-        }
-        Ok((!warnings.is_empty()).then(|| warnings.join("; ")))
+        Ok(())
     }
 
     /// # Errors
@@ -749,6 +807,12 @@ impl Engine {
             ..Entry::default()
         }
     }
+}
+
+#[derive(Default)]
+struct Leftovers {
+    already_gone: usize,
+    left_behind: usize,
 }
 
 /// Every file of the torrent on disk, padding files left out.

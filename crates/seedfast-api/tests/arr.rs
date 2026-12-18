@@ -1,14 +1,17 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{Request, StatusCode};
-use seedfast_api::router;
+use seedfast_api::{router, router_with_clock};
 use seedfast_core::config::Config;
 use seedfast_core::engine::{AddSource, Engine, EngineError};
 use seedfast_core::model::{State, Torrent};
@@ -25,6 +28,16 @@ struct Rig {
     engine: Engine,
     router: Router,
     cookie: String,
+    elapsed: Arc<AtomicU64>,
+}
+
+const CLIENT: &str = "192.0.2.10:40000";
+const OTHER_CLIENT: &str = "192.0.2.11:40000";
+
+fn from(peer: &str, mut request: Request<Body>) -> Request<Body> {
+    let peer: SocketAddr = peer.parse().unwrap();
+    request.extensions_mut().insert(ConnectInfo(peer));
+    request
 }
 
 fn free_port() -> u16 {
@@ -52,16 +65,21 @@ async fn rig() -> Rig {
         }
         panic!("no free port");
     };
-    let router = router(
+    let start = Instant::now();
+    let elapsed = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&elapsed);
+    let router = router_with_clock(
         engine.clone(),
         "admin".to_owned(),
         Some(PASSWORD.to_owned()),
+        move || start + Duration::from_secs(clock.load(Ordering::Relaxed)),
     );
     let mut rig = Rig {
         node,
         engine,
         router,
         cookie: String::new(),
+        elapsed,
     };
     let login = rig
         .send(
@@ -90,7 +108,16 @@ impl Reply {
 
 impl Rig {
     async fn send(&self, request: Request<Body>) -> Reply {
-        let response = self.router.clone().oneshot(request).await.unwrap();
+        self.send_from(CLIENT, request).await
+    }
+
+    async fn send_from(&self, peer: &str, request: Request<Body>) -> Reply {
+        let response = self
+            .router
+            .clone()
+            .oneshot(from(peer, request))
+            .await
+            .unwrap();
         let status = response.status();
         let cookie = response.headers().get(SET_COOKIE).map(|value| {
             value
@@ -107,6 +134,21 @@ impl Rig {
             body: String::from_utf8(body.to_vec()).unwrap(),
             cookie,
         }
+    }
+
+    async fn login_from(&self, peer: &str, password: &str) -> Reply {
+        self.send_from(
+            peer,
+            Request::post("/api/v2/auth/login")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("username=admin&password={password}")))
+                .unwrap(),
+        )
+        .await
+    }
+
+    fn pass(&self, time: Duration) {
+        self.elapsed.fetch_add(time.as_secs(), Ordering::Relaxed);
     }
 
     async fn get(&self, uri: &str) -> Reply {
@@ -265,6 +307,48 @@ async fn login_sets_sid_and_wrong_password_is_fails_body() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn five_failed_logins_ban_the_address_for_an_hour() {
+    let rig = rig().await;
+
+    for _ in 0..5 {
+        let failed = rig.login_from(OTHER_CLIENT, "nope").await;
+        assert_eq!(failed.body, "Fails.");
+    }
+    let banned = rig.login_from(OTHER_CLIENT, PASSWORD).await;
+    let elsewhere = rig.login_from(CLIENT, PASSWORD).await;
+    rig.pass(Duration::from_secs(3599));
+    let still_banned = rig.login_from(OTHER_CLIENT, PASSWORD).await;
+    rig.pass(Duration::from_secs(1));
+    let released = rig.login_from(OTHER_CLIENT, PASSWORD).await;
+
+    assert_eq!(banned.status, StatusCode::FORBIDDEN);
+    assert!(banned.body.starts_with("Your IP address has been banned"));
+    assert!(banned.cookie.is_none());
+    assert_eq!(elsewhere.body, "Ok.");
+    assert_eq!(still_banned.status, StatusCode::FORBIDDEN);
+    assert_eq!(released.body, "Ok.");
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_good_login_resets_the_failure_count() {
+    let rig = rig().await;
+
+    for _ in 0..4 {
+        rig.login_from(OTHER_CLIENT, "nope").await;
+    }
+    let good = rig.login_from(OTHER_CLIENT, PASSWORD).await;
+    for _ in 0..4 {
+        rig.login_from(OTHER_CLIENT, "nope").await;
+    }
+    let after = rig.login_from(OTHER_CLIENT, PASSWORD).await;
+
+    assert_eq!(good.body, "Ok.");
+    assert_eq!(after.body, "Ok.");
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn unauthenticated_is_403() {
     let rig = rig().await;
 
@@ -298,12 +382,13 @@ async fn no_password_means_nobody_logs_in() {
     let closed = router(rig.engine.clone(), "admin".to_owned(), None);
 
     let response = closed
-        .oneshot(
+        .oneshot(from(
+            CLIENT,
             Request::post("/api/v2/auth/login")
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from("username=admin&password="))
                 .unwrap(),
-        )
+        ))
         .await
         .unwrap();
 
@@ -621,5 +706,23 @@ async fn stop_and_start_follow_the_state() {
     assert_eq!(hashes(&listed), [hash.as_str()]);
     assert_eq!(listed[0]["state"], "stoppedUP");
     assert!(running.state.is_complete());
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn priority_endpoints_answer_ok_without_queueing() {
+    let rig = rig().await;
+    let hash = rig.add_album().await;
+
+    for endpoint in ["topPrio", "bottomPrio", "increasePrio", "decreasePrio"] {
+        let reply = rig
+            .post(&format!("torrents/{endpoint}"), &format!("hashes={hash}"))
+            .await;
+        assert_eq!(
+            (reply.status, reply.body.as_str()),
+            (StatusCode::OK, ""),
+            "{endpoint}"
+        );
+    }
     rig.finish().await;
 }

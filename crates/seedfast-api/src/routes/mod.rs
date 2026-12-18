@@ -40,7 +40,16 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v2/torrents/resume", post(manage::start))
         .route("/api/v2/torrents/start", post(manage::start))
         .route("/api/v2/torrents/setForceStart", post(manage::force_start))
-        .route("/api/v2/torrents/topPrio", post(manage::top_prio))
+        .route("/api/v2/torrents/topPrio", post(manage::queue_priority))
+        .route("/api/v2/torrents/bottomPrio", post(manage::queue_priority))
+        .route(
+            "/api/v2/torrents/increasePrio",
+            post(manage::queue_priority),
+        )
+        .route(
+            "/api/v2/torrents/decreasePrio",
+            post(manage::queue_priority),
+        )
         .route("/api/v2/torrents/recheck", post(manage::recheck))
         .route("/api/v2/torrents/setLocation", post(manage::set_location))
         .route("/api/v2/torrents/filePrio", post(manage::file_prio))

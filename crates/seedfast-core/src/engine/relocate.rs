@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use librqbit::api::TorrentIdOrHash;
 
 use super::add::{AddSource, Placing};
-use super::{Engine, EngineError, placement};
+use super::{Engine, EngineError, id_of, placement};
+use crate::store::Recovery;
 
 impl Engine {
     /// Moves the torrent's files under `to`, which becomes its save path.
@@ -46,7 +47,9 @@ impl Engine {
                 .await
                 .map_err(|err| EngineError::engine(&err))?;
         }
-        let new_output = match &to {
+        let id = handle.info_hash();
+        drop(handle);
+        let moved = match &to {
             Some(to) => {
                 let target = to.join(
                     place
@@ -54,36 +57,149 @@ impl Engine {
                         .file_name()
                         .map_or_else(|| Path::new(""), Path::new),
                 );
-                move_content(&place.content_path, &target)?;
-                if own_folder { target } else { to.clone() }
+                move_content(&place.content_path, &target).map(|()| {
+                    let output = if own_folder {
+                        target.clone()
+                    } else {
+                        to.clone()
+                    };
+                    (output, Some(target))
+                })
             }
-            None => output,
+            None => Ok((output, None)),
         };
-        let id = handle.info_hash();
-        drop(handle);
-        self.inner
-            .session
-            .delete(TorrentIdOrHash::Hash(id), false)
-            .await
-            .map_err(|err| EngineError::engine(&err))?;
-        let (category, tags, added_on) = {
+        let (new_output, moved_to) = match moved {
+            Ok(moved) => moved,
+            Err(err) => {
+                self.resume(hash, stopped).await;
+                return Err(err);
+            }
+        };
+        let was_by_hand;
+        let placing = {
             let mut store = self.store();
             let entry = store.entry_or_default(hash, jiff::Timestamp::now());
+            was_by_hand = entry.moved_by_hand;
             if to.is_some() {
                 entry.moved_by_hand = true;
             }
-            (entry.category.clone(), entry.tags.clone(), entry.added_on)
+            Placing {
+                category: entry.category.clone(),
+                tags: entry.tags.clone(),
+                save_path: None,
+                only_files,
+                stopped,
+                added_on: entry.added_on,
+            }
         };
-        let placing = Placing {
-            category,
-            tags,
-            save_path: None,
-            only_files,
+        let record = Recovery {
+            torrent: hex::encode(&torrent),
+            output: new_output.clone(),
+            category: placing.category.clone(),
+            tags: placing.tags.clone(),
+            only_files: placing.only_files.clone(),
             stopped,
-            added_on,
+            added_on: placing.added_on,
         };
+        if let Err(err) = self.swap_out(hash, id, record).await {
+            if let Some(target) = &moved_to
+                && let Err(back) = move_content(target, &place.content_path)
+            {
+                log::warn!("{hash}: moving the files back failed: {back}");
+            }
+            {
+                let mut store = self.store();
+                store.recovering.remove(hash);
+                store
+                    .entry_or_default(hash, jiff::Timestamp::now())
+                    .moved_by_hand = was_by_hand;
+            }
+            self.resume(hash, stopped).await;
+            return Err(err);
+        }
         self.add_at(hash, &AddSource::Bytes(torrent), new_output, placing, &[])
             .await
+    }
+
+    /// Records how to re-add the torrent, then takes it out of the engine
+    /// with its files kept.
+    async fn swap_out(
+        &self,
+        hash: &str,
+        id: librqbit::dht::Id20,
+        record: Recovery,
+    ) -> Result<(), EngineError> {
+        self.store().recovering.insert(hash.to_owned(), record);
+        self.save()?;
+        if let Err(err) = self
+            .inner
+            .session
+            .delete(TorrentIdOrHash::Hash(id), false)
+            .await
+        {
+            if self.inner.session.get(TorrentIdOrHash::Hash(id)).is_some() {
+                return Err(EngineError::engine(&err));
+            }
+            log::warn!("{hash} removed with an error: {err:#}");
+        }
+        Ok(())
+    }
+
+    async fn resume(&self, hash: &str, stopped: bool) {
+        if stopped {
+            return;
+        }
+        let Ok(handle) = self.handle(hash) else {
+            return;
+        };
+        if let Err(err) = self.inner.session.unpause(&handle).await {
+            log::warn!("{hash} could not be started again: {err:#}");
+        }
+    }
+
+    /// Re-adds the torrents a crash took out of the engine mid-move. One
+    /// that cannot come back stays recorded for the next start.
+    pub(super) async fn recover(&self) {
+        let records: Vec<(String, Recovery)> = self
+            .store()
+            .recovering
+            .iter()
+            .map(|(hash, record)| (hash.clone(), record.clone()))
+            .collect();
+        for (hash, record) in records {
+            if let Err(err) = self.recover_one(&hash, record).await {
+                log::warn!("{hash} could not be recovered: {err}");
+            }
+        }
+    }
+
+    async fn recover_one(&self, hash: &str, record: Recovery) -> Result<(), EngineError> {
+        let torrent = hex::decode(&record.torrent)
+            .map_err(|err| EngineError::Invalid(format!("The recovery record: {err}")))?;
+        if self.lookup_held(hash) {
+            let id = id_of(hash)?;
+            self.inner
+                .session
+                .delete(TorrentIdOrHash::Hash(id), false)
+                .await
+                .map_err(|err| EngineError::engine(&err))?;
+        }
+        let placing = Placing {
+            category: record.category,
+            tags: record.tags,
+            save_path: None,
+            only_files: record.only_files,
+            stopped: record.stopped,
+            added_on: record.added_on,
+        };
+        self.add_at(
+            hash,
+            &AddSource::Bytes(torrent),
+            record.output,
+            placing,
+            &[],
+        )
+        .await
     }
 }
 

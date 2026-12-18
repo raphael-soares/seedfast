@@ -259,6 +259,7 @@ impl Engine {
         {
             let mut store = self.store();
             store.pending.remove(hash);
+            store.recovering.remove(hash);
             let entry = store.entries.entry(hash.to_owned()).or_insert_with(|| {
                 Self::new_entry(String::new(), BTreeSet::new(), placing.added_on)
             });

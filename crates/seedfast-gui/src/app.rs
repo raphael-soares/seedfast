@@ -14,6 +14,7 @@ use seedfast_core::engine::{AddRequest, AddSource};
 use seedfast_core::magnet::{display_name_of_magnet, info_hash_of_magnet};
 use seedfast_core::model::Filter;
 use seedfast_core::paths::Paths;
+use seedfast_core::secret::{Secrets, secrets_from_env};
 use seedfast_core::torrent_file::info_hash_of_file;
 
 use crate::backend::{Backend, Command, Event, Op};
@@ -74,7 +75,8 @@ pub struct App {
     installed: Option<Palette>,
     snapshot: Option<Arc<Snapshot>>,
     engine_failed: Option<String>,
-    /// The configuration the engine runs with; `None` until it started.
+    /// The configuration the engine started with, or failed to start with;
+    /// `None` until the first answer.
     config: Option<Config>,
     error: Option<String>,
     filter: Filter,
@@ -103,7 +105,21 @@ impl App {
     /// # Errors
     /// The backend thread cannot be created.
     pub fn new(paths: &Paths, waker: &Waker, inbox: Inbox, gui: GuiState) -> std::io::Result<Self> {
-        let backend = Backend::spawn(paths.clone(), waker.clone())?;
+        Self::with_secrets(paths, waker, inbox, gui, secrets_from_env())
+    }
+
+    /// [`App::new`] with the keyring replaced, for tests.
+    ///
+    /// # Errors
+    /// The backend thread cannot be created.
+    pub fn with_secrets(
+        paths: &Paths,
+        waker: &Waker,
+        inbox: Inbox,
+        gui: GuiState,
+        secrets: Box<dyn Secrets>,
+    ) -> std::io::Result<Self> {
+        let backend = Backend::spawn(paths.clone(), waker.clone(), secrets)?;
         let notifier = Notifier::new(inbox.clone(), waker.clone());
         let tray = Tray::spawn(waker);
         if tray.is_none() {
@@ -222,8 +238,9 @@ impl App {
 
     fn handle_event(&mut self, event: Event) {
         match event {
-            Event::EngineFailed(reason) => {
+            Event::EngineFailed { reason, config } => {
                 self.engine_failed = Some(reason);
+                self.config = Some(config);
                 self.snapshot = None;
                 self.wants_show = true;
             }
@@ -308,6 +325,7 @@ impl App {
             }
             Event::SystemDark(dark) => self.system_dark = Some(dark),
             Event::Themes(themes) => self.themes = themes,
+            Event::Terminate => self.actions.push(Action::Quit),
         }
     }
 
@@ -795,6 +813,7 @@ impl Resident for App {
 #[cfg(test)]
 mod tests {
     use seedfast_core::model::{ServerState, Torrent};
+    use seedfast_core::secret::Memory;
 
     use super::*;
 
@@ -831,5 +850,47 @@ mod tests {
             check_source(&AddSource::Bytes(b"not bencode".to_vec()), None),
             SourceCheck::Invalid
         );
+    }
+
+    fn app(root: &std::path::Path) -> App {
+        let paths = Paths::under(root);
+        std::fs::create_dir_all(paths.config_file().parent().unwrap()).unwrap();
+        std::fs::write(paths.config_file(), "engine = [").unwrap();
+        App::with_secrets(
+            &paths,
+            &Waker::default(),
+            Inbox::default(),
+            GuiState::default(),
+            Box::new(Memory::default()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_failed_engine_start_keeps_the_config_so_settings_can_edit_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let mut config = Config::default();
+        config.engine.listen_port = 9386;
+
+        app.handle_event(Event::EngineFailed {
+            reason: "port in use".to_owned(),
+            config: config.clone(),
+        });
+
+        let vm = app.view_model();
+        assert_eq!(vm.engine_failed.as_deref(), Some("port in use"));
+        assert_eq!(vm.config, Some(config));
+    }
+
+    #[test]
+    fn a_termination_signal_quits_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+
+        app.handle_event(Event::Terminate);
+        app.apply_actions(&egui::Context::default());
+
+        assert_eq!(app.close, CloseIntent::Quit);
     }
 }

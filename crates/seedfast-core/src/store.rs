@@ -15,6 +15,9 @@ pub struct Store {
     pub categories: BTreeMap<String, Category>,
     pub entries: BTreeMap<String, Entry>,
     pub pending: BTreeMap<String, Pending>,
+    /// Torrents taken out of the engine for a move or a recheck, until they
+    /// are back in. A crash in between leaves the record to re-add from.
+    pub recovering: BTreeMap<String, Recovery>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +40,10 @@ pub struct Entry {
     /// a recheck, an import); the engine's counters add to these.
     pub uploaded_base: u64,
     pub downloaded_base: u64,
+    /// The running counters as of the last save. A clean stop folds them
+    /// into the totals; after a kill the next start does.
+    pub uploaded_live: u64,
+    pub downloaded_live: u64,
     /// The user moved it, so a category change leaves its files alone.
     pub moved_by_hand: bool,
 }
@@ -52,6 +59,21 @@ pub struct Pending {
     pub save_path: Option<PathBuf>,
     pub only_files: Option<Vec<usize>>,
     /// Added stopped once the metadata arrives.
+    pub stopped: bool,
+    pub added_on: Timestamp,
+}
+
+/// What re-adds a torrent that left the engine mid-move.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Recovery {
+    /// The `.torrent` bytes, hex.
+    pub torrent: String,
+    /// librqbit's output folder.
+    pub output: PathBuf,
+    pub category: String,
+    pub tags: BTreeSet<String>,
+    pub only_files: Option<Vec<usize>>,
     pub stopped: bool,
     pub added_on: Timestamp,
 }
@@ -121,6 +143,14 @@ impl Store {
                 ..Entry::default()
             })
     }
+
+    /// Adds the running counters saved before a kill into the totals.
+    pub fn fold_checkpoints(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.uploaded_base += std::mem::take(&mut entry.uploaded_live);
+            entry.downloaded_base += std::mem::take(&mut entry.downloaded_live);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -152,6 +182,8 @@ mod tests {
                 seeding_seconds: 42,
                 uploaded_base: 7,
                 downloaded_base: 9,
+                uploaded_live: 3,
+                downloaded_live: 4,
                 moved_by_hand: true,
             },
         );

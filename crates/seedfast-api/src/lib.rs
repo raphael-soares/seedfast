@@ -4,6 +4,9 @@
 //! Read from `QBittorrentProxyV2.cs` and `QBittorrent.cs` (Radarr and Sonarr,
 //! `develop`). Everything is under `/api/v2`; a request without a valid
 //! `SID` cookie gets 403 (login excepted), a wrong login gets 200 `Fails.`.
+//! Five wrong logins from one address ban it for an hour: its login then
+//! gets 403, as in qBittorrent, until the hour passes. A good login clears
+//! the count.
 //!
 //! What they send:
 //! - `GET app/webapiVersion` (also probed unauthenticated: 403 means
@@ -32,21 +35,25 @@
 //! - `POST torrents/addTags` (Sonarr): `hashes`, `tags`.
 //! - `POST torrents/setForceStart`: `hashes`, `value`; there is no queue, so
 //!   `true` resumes and `false` does nothing.
-//! - `POST torrents/topPrio`: `hashes`; answers 409 as qBittorrent does with
-//!   queueing off, which they ignore.
+//! - `POST torrents/topPrio`: `hashes`; there is no queue, so it answers 200
+//!   and does nothing.
 //! - `POST torrents/setShareLimits`: not served (404); they ignore that.
 //!
 //! Beyond what they send, so scripts and the WebUI idioms work:
 //! `auth/logout`, `torrents/{pause,stop,resume,start,recheck,setLocation,
-//! filePrio,removeTags,removeCategories,editCategory,tags}`.
+//! filePrio,removeTags,removeCategories,editCategory,tags}`, and
+//! `torrents/{bottomPrio,increasePrio,decreasePrio}`, which answer 200 and
+//! do nothing like `topPrio`.
 //! `torrents/filePrio` with priority 0 skips the file, any other priority
 //! downloads it.
 
 mod routes;
+mod throttle;
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::StatusCode;
@@ -56,6 +63,7 @@ use axum::response::{IntoResponse, Response};
 use seedfast_core::config::ApiConfig;
 use seedfast_core::engine::Engine;
 use sha2::{Digest, Sha256};
+use throttle::LoginThrottle;
 use tokio::net::TcpListener;
 
 /// Room for a large `.torrent` in a multipart upload.
@@ -81,11 +89,16 @@ struct Shared {
     username: String,
     password: Option<String>,
     sessions: Mutex<VecDeque<String>>,
+    throttle: LoginThrottle,
 }
 
 impl AppState {
     fn engine(&self) -> &Engine {
         &self.0.engine
+    }
+
+    fn throttle(&self) -> &LoginThrottle {
+        &self.0.throttle
     }
 
     /// Without a password nobody can log in.
@@ -161,13 +174,26 @@ async fn require_session(State(app): State<AppState>, request: Request, next: Ne
 }
 
 /// The API as a router, for tests and for [`serve`]. With no `password`
-/// every login fails.
+/// every login fails. Login throttling needs the peer address, so serve it
+/// with `into_make_service_with_connect_info::<SocketAddr>()`.
 pub fn router(engine: Engine, username: String, password: Option<String>) -> axum::Router {
+    router_with_clock(engine, username, password, Instant::now)
+}
+
+/// [`router`] with the clock the login ban reads, so a test can pass an hour
+/// without waiting for it.
+pub fn router_with_clock(
+    engine: Engine,
+    username: String,
+    password: Option<String>,
+    clock: impl Fn() -> Instant + Send + Sync + 'static,
+) -> axum::Router {
     let state = AppState(Arc::new(Shared {
         engine,
         username,
         password,
         sessions: Mutex::new(VecDeque::new()),
+        throttle: LoginThrottle::new(Box::new(clock)),
     }));
     routes::router()
         .layer(middleware::from_fn_with_state(
@@ -196,7 +222,9 @@ pub async fn serve(
             addr,
             detail: err.to_string(),
         })?;
-    axum::serve(listener, router(engine, config.username, password))
+    let app = router(engine, config.username, password)
+        .into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await
         .map_err(|err| ApiError::Serve(err.to_string()))

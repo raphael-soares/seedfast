@@ -9,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use fastframe_shell::Waker;
+use futures_util::future::select_all;
 use jiff::Timestamp;
 use seedfast_core::alerts::{Alert, Watch};
 use seedfast_core::config::Config;
@@ -16,7 +17,8 @@ use seedfast_core::engine::ticker::Ticker;
 use seedfast_core::engine::{AddRequest, AddSource, Engine, EngineError, Inspected};
 use seedfast_core::import::{self, ImportReport};
 use seedfast_core::paths::Paths;
-use seedfast_core::secret::{Secrets, secrets_from_env};
+use seedfast_core::secret::Secrets;
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::AbortHandle;
 
@@ -105,8 +107,12 @@ pub enum Command {
 
 #[derive(Debug)]
 pub enum Event {
-    /// The engine could not start; the reason, in words.
-    EngineFailed(String),
+    /// The engine could not start: the reason, in words, and the
+    /// configuration that was loaded, so Settings can fix it.
+    EngineFailed {
+        reason: String,
+        config: Config,
+    },
     /// The engine is running with this configuration.
     Running(Config),
     Snapshot(Arc<Snapshot>),
@@ -134,6 +140,8 @@ pub enum Event {
     Failed(String),
     SystemDark(bool),
     Themes(Themes),
+    /// A signal asked the process to end; the window should quit.
+    Terminate,
 }
 
 /// How often the window gets a fresh snapshot.
@@ -178,7 +186,7 @@ impl Backend {
     ///
     /// # Errors
     /// The thread cannot be created.
-    pub fn spawn(paths: Paths, waker: Waker) -> std::io::Result<Self> {
+    pub fn spawn(paths: Paths, waker: Waker, secrets: Box<dyn Secrets>) -> std::io::Result<Self> {
         let (commands, receiver) = unbounded_channel();
         let (events_tx, events) = mpsc::channel();
         let emitter = Emitter {
@@ -199,7 +207,7 @@ impl Backend {
                         return;
                     }
                 };
-                runtime.block_on(run(paths, emitter, receiver));
+                runtime.block_on(run(paths, secrets, emitter, receiver));
                 runtime.shutdown_timeout(SHUTDOWN_GRACE);
             })?;
         Ok(Self {
@@ -296,7 +304,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(paths: Paths, emitter: Emitter) -> Self {
+    fn new(paths: Paths, secrets: Box<dyn Secrets>, emitter: Emitter) -> Self {
         Self {
             paths: Arc::new(paths),
             emitter,
@@ -309,20 +317,22 @@ impl Worker {
             inspect: None,
             control: None,
             api: None,
-            secrets: Arc::from(secrets_from_env()),
+            secrets: Arc::from(secrets),
             last_snapshot: None,
         }
     }
 
     async fn start_engine(&mut self) {
-        let config = match Config::load(&self.paths) {
-            Ok(config) => config,
-            Err(err) => {
-                self.emitter.send(Event::EngineFailed(err.to_string()));
-                return;
+        let (config, started) = match Config::load(&self.paths) {
+            Ok(config) => {
+                let started = Engine::start(&self.paths, &config)
+                    .await
+                    .map_err(|err| err.to_string());
+                (config, started)
             }
+            Err(err) => (Config::default(), Err(err.to_string())),
         };
-        match Engine::start(&self.paths, &config).await {
+        match started {
             Ok(engine) => {
                 self.watch = Watch::new(stall_after(&config));
                 self.ticker = Ticker::default();
@@ -331,7 +341,10 @@ impl Worker {
                 self.last_snapshot = None;
                 self.emitter.send(Event::Running(config.clone()));
             }
-            Err(err) => self.emitter.send(Event::EngineFailed(err.to_string())),
+            Err(reason) => self.emitter.send(Event::EngineFailed {
+                reason,
+                config: config.clone(),
+            }),
         }
         self.config = config;
         self.restart_api().await;
@@ -493,7 +506,7 @@ impl Worker {
         snapshot.category_folders = folders;
         snapshot.default_dir = engine.default_dir().to_path_buf();
         self.emitter.send(Event::Snapshot(Arc::new(snapshot)));
-        if let Some(hash) = &self.detail {
+        if let Some(hash) = detail_target(self.visible, self.detail.as_deref()) {
             self.emitter
                 .send(Event::Detail(Arc::new(DetailData::of(&engine, hash))));
         }
@@ -546,7 +559,10 @@ impl Worker {
 
     fn show_detail(&mut self, hash: Option<String>) {
         self.detail = hash;
-        if let (Some(engine), Some(hash)) = (&self.engine, &self.detail) {
+        if let (Some(engine), Some(hash)) = (
+            &self.engine,
+            detail_target(self.visible, self.detail.as_deref()),
+        ) {
             self.emitter
                 .send(Event::Detail(Arc::new(DetailData::of(engine, hash))));
         }
@@ -607,6 +623,50 @@ impl Worker {
                 emitter.send(Event::Themes(themes));
             }
         });
+    }
+}
+
+/// The torrent whose detail is worth computing: only one the open pane
+/// shows, and only while the window is visible.
+fn detail_target(window_visible: bool, shown: Option<&str>) -> Option<&str> {
+    shown.filter(|_| window_visible)
+}
+
+/// The signals that ask the process to end.
+struct Terminate {
+    signals: Vec<Signal>,
+}
+
+impl Terminate {
+    fn install() -> Self {
+        let signals = [
+            SignalKind::terminate(),
+            SignalKind::interrupt(),
+            SignalKind::hangup(),
+        ]
+        .into_iter()
+        .filter_map(|kind| match signal(kind) {
+            Ok(signal) => Some(signal),
+            Err(err) => {
+                log::warn!("cannot watch a termination signal: {err}");
+                None
+            }
+        })
+        .collect();
+        Self { signals }
+    }
+
+    /// Resolves each time one of the signals arrives.
+    async fn requested(&mut self) {
+        if self.signals.is_empty() {
+            std::future::pending::<()>().await;
+        }
+        select_all(
+            self.signals
+                .iter_mut()
+                .map(|signal| Box::pin(signal.recv())),
+        )
+        .await;
     }
 }
 
@@ -734,9 +794,15 @@ fn follow_appearance(emitter: Emitter) {
     });
 }
 
-async fn run(paths: Paths, emitter: Emitter, mut commands: UnboundedReceiver<Command>) {
+async fn run(
+    paths: Paths,
+    secrets: Box<dyn Secrets>,
+    emitter: Emitter,
+    mut commands: UnboundedReceiver<Command>,
+) {
     follow_appearance(emitter.clone());
-    let mut worker = Worker::new(paths, emitter);
+    let mut terminate = Terminate::install();
+    let mut worker = Worker::new(paths, secrets, emitter);
     worker.start_engine().await;
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -773,6 +839,7 @@ async fn run(paths: Paths, emitter: Emitter, mut commands: UnboundedReceiver<Com
                     Command::ReloadThemes => worker.reload_themes(),
                 }
             }
+            () = terminate.requested() => worker.emitter.send(Event::Terminate),
             _ = tick.tick() => worker.tick().await,
         }
     }
@@ -781,11 +848,123 @@ async fn run(paths: Paths, emitter: Emitter, mut commands: UnboundedReceiver<Com
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+    use std::path::Path;
+
+    use seedfast_core::secret::Memory;
+
     use super::*;
+
+    fn worker(root: &Path) -> (Worker, mpsc::Receiver<Event>) {
+        let (events, receiver) = mpsc::channel();
+        let emitter = Emitter {
+            events,
+            waker: Waker::default(),
+        };
+        let worker = Worker::new(Paths::under(root), Box::new(Memory::default()), emitter);
+        (worker, receiver)
+    }
+
+    fn offline_config(port: u16) -> Config {
+        let mut config = Config::default();
+        config.engine.listen_port = port;
+        config.engine.dht = false;
+        config.engine.upnp = false;
+        config.engine.lsd = false;
+        config
+    }
+
+    fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
 
     #[test]
     fn poll_is_slower_while_hidden() {
         assert_eq!(poll_interval(true), Duration::from_secs(1));
         assert_eq!(poll_interval(false), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn detail_is_computed_only_for_an_open_pane_in_a_visible_window() {
+        assert_eq!(detail_target(true, Some("abc")), Some("abc"));
+        assert_eq!(detail_target(false, Some("abc")), None);
+        assert_eq!(detail_target(true, None), None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_still_hands_over_the_config_and_saving_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let busy = TcpListener::bind("0.0.0.0:0").unwrap();
+        let taken = busy.local_addr().unwrap().port();
+        let stuck = offline_config(taken);
+        stuck.save(&Paths::under(dir.path())).unwrap();
+        let (mut worker, events) = worker(dir.path());
+
+        worker.start_engine().await;
+
+        let failed: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::EngineFailed { config, .. } => Some(config),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed, [stuck]);
+        assert!(worker.engine.is_none());
+
+        let fixed = offline_config(free_port());
+        worker.save_config(fixed.clone()).await;
+
+        let running: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Running(config) => Some(config),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(running, [fixed]);
+        assert!(worker.engine.is_some());
+        worker.stop_engine().await;
+    }
+
+    #[tokio::test]
+    async fn a_damaged_config_fails_the_start_with_defaults_to_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path());
+        std::fs::create_dir_all(paths.config_file().parent().unwrap()).unwrap();
+        std::fs::write(paths.config_file(), "engine = [").unwrap();
+        let (mut worker, events) = worker(dir.path());
+
+        worker.start_engine().await;
+
+        let failed: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::EngineFailed { config, .. } => Some(config),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed, [Config::default()]);
+    }
+
+    #[tokio::test]
+    async fn termination_signals_are_noticed_instead_of_killing_the_process() {
+        let mut terminate = Terminate::install();
+
+        for name in ["TERM", "INT", "HUP"] {
+            let status = std::process::Command::new("sh")
+                .args(["-c", &format!("kill -{name} {}", std::process::id())])
+                .status()
+                .unwrap();
+            assert!(status.success());
+
+            tokio::time::timeout(Duration::from_secs(5), terminate.requested())
+                .await
+                .unwrap();
+        }
     }
 }

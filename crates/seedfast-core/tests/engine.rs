@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use seedfast_core::config::Config;
+use seedfast_core::config::Goals;
+use seedfast_core::engine::ticker::Ticker;
 use seedfast_core::engine::{AddRequest, AddSource, Engine, EngineError};
 use seedfast_core::model::{State, Torrent};
 use seedfast_core::paths::Paths;
+use seedfast_core::store::{Entry, Pending, Recovery, Store};
 use tempfile::TempDir;
 
 struct Node {
@@ -282,5 +285,194 @@ async fn adding_a_known_hash_is_refused_before_touching_the_session() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].category, "Books");
     assert_eq!(list[0].save_path, root);
+    engine.stop().await.unwrap();
+}
+
+const MAGNET_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn stored(node: &Node) -> Store {
+    Store::load(&node.paths.store_file()).unwrap()
+}
+
+fn edit_store(node: &Node, change: impl FnOnce(&mut Store)) {
+    let mut store = stored(node);
+    change(&mut store);
+    store.save(&node.paths.store_file()).unwrap();
+}
+
+fn magnet_request() -> AddRequest {
+    AddRequest::new(AddSource::Magnet(format!(
+        "magnet:?xt=urn:btih:{MAGNET_HASH}&dn=Some%20Show"
+    )))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crash_before_the_entry_was_written_keeps_the_pending_category() {
+    let (node, engine, _, hash, _) = seeder().await;
+    engine.stop().await.unwrap();
+    let added_on = jiff::Timestamp::from_second(1_600_000_000).unwrap();
+    edit_store(&node, |store| {
+        store.entries.remove(&hash);
+        store.pending.insert(
+            hash.clone(),
+            Pending {
+                magnet: format!("magnet:?xt=urn:btih:{hash}"),
+                category: "Radarr".into(),
+                tags: BTreeSet::from(["4k".to_owned()]),
+                added_on,
+                ..Pending::default()
+            },
+        );
+    });
+
+    let engine = node.start().await;
+    let back = until(&engine, &hash, seeding).await;
+    engine.stop().await.unwrap();
+
+    assert_eq!(back.category, "Radarr");
+    assert_eq!(back.tags, ["4k"]);
+    assert_eq!(back.added_on, added_on);
+    assert!(stored(&node).pending.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_move_leaves_the_torrent_running() {
+    let (node, engine, _, hash, root) = seeder().await;
+    let blocker = node.paths.home.join("blocker");
+    std::fs::write(&blocker, b"a file, not a folder").unwrap();
+
+    let moved = engine.relocate(&hash, blocker.join("inside")).await;
+
+    assert!(matches!(moved, Err(EngineError::Move(_))));
+    let after = until(&engine, &hash, |t| {
+        seeding(t) && t.state != State::StoppedUp
+    })
+    .await;
+    assert_eq!(after.save_path, root);
+    assert!(root.join("album/one.bin").exists());
+    assert!(stored(&node).recovering.is_empty());
+    engine.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn torrent_taken_out_mid_move_is_added_back_at_start() {
+    let (node, engine, bytes, hash, root) = seeder().await;
+    engine
+        .delete(std::slice::from_ref(&hash), false)
+        .await
+        .unwrap();
+    engine.stop().await.unwrap();
+    edit_store(&node, |store| {
+        store.recovering.insert(
+            hash.clone(),
+            Recovery {
+                torrent: hex::encode(&bytes),
+                output: root.join("album"),
+                category: "Movies".into(),
+                ..Recovery::default()
+            },
+        );
+    });
+
+    let engine = node.start().await;
+    let back = until(&engine, &hash, seeding).await;
+    engine.stop().await.unwrap();
+
+    assert_eq!(back.category, "Movies");
+    assert_eq!(back.save_path, root);
+    assert!(stored(&node).recovering.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn totals_survive_a_kill_without_double_counting() {
+    let (seed_node, seed, bytes, hash, _) = seeder().await;
+    let mut leech_node = node();
+    let leech = leech_node.first_start().await;
+    leech
+        .add(AddRequest {
+            peers: vec![seed_node.address()],
+            ..request(&bytes, &leech_node.paths.home.join("dl"))
+        })
+        .await
+        .unwrap();
+    until(&leech, &hash, seeding).await;
+    until(&seed, &hash, |t| t.uploaded > 0).await;
+    leech.stop().await.unwrap();
+    Ticker::default()
+        .tick(&seed, jiff::Timestamp::now(), &Goals::default())
+        .await
+        .unwrap();
+    let killed_file = std::fs::read(seed_node.paths.store_file()).unwrap();
+    let checkpoint = stored(&seed_node).entries[&hash].uploaded_live;
+    assert!(checkpoint > 0);
+    seed.stop().await.unwrap();
+    std::fs::write(seed_node.paths.store_file(), killed_file).unwrap();
+
+    let seed = seed_node.start().await;
+    let first = until(&seed, &hash, seeding).await;
+    seed.stop().await.unwrap();
+    let seed = seed_node.start().await;
+    let second = until(&seed, &hash, seeding).await;
+    seed.stop().await.unwrap();
+
+    assert_eq!(first.uploaded, checkpoint);
+    assert_eq!(second.uploaded, checkpoint);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_pending_magnet_removes_its_entry_too() {
+    let mut node = node();
+    let engine = node.first_start().await;
+    engine.add(magnet_request()).await.unwrap();
+    engine.stop().await.unwrap();
+    edit_store(&node, |store| {
+        store.entries.insert(
+            MAGNET_HASH.to_owned(),
+            Entry {
+                uploaded_base: 5_000,
+                ..Entry::default()
+            },
+        );
+    });
+    let engine = node.start().await;
+
+    engine
+        .delete(&[MAGNET_HASH.to_owned()], false)
+        .await
+        .unwrap();
+    engine.stop().await.unwrap();
+
+    let store = stored(&node);
+    assert!(store.pending.is_empty());
+    assert!(store.entries.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn start_drops_entries_nobody_holds() {
+    let mut node = node();
+    let engine = node.first_start().await;
+    engine.stop().await.unwrap();
+    edit_store(&node, |store| {
+        store.entries.insert("ab".repeat(20), Entry::default());
+    });
+
+    let engine = node.start().await;
+    engine.stop().await.unwrap();
+
+    assert!(stored(&node).entries.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_saves_what_it_removed_before_failing_on_a_later_hash() {
+    let mut node = node();
+    let engine = node.first_start().await;
+    engine.add(magnet_request()).await.unwrap();
+
+    let result = engine
+        .delete(&[MAGNET_HASH.to_owned(), "ff".repeat(20)], false)
+        .await;
+
+    assert!(matches!(result, Err(EngineError::NotFound(_))));
+    assert!(stored(&node).pending.is_empty());
     engine.stop().await.unwrap();
 }

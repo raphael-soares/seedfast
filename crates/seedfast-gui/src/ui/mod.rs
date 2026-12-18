@@ -169,7 +169,8 @@ pub struct ViewModel {
     pub engine_failed: Option<String>,
     /// The last call that failed, or a warning, in words.
     pub error: Option<String>,
-    /// The configuration the engine runs with; `None` until it started.
+    /// The configuration the engine started with, or failed to start with;
+    /// `None` until the first answer.
     pub config: Option<Config>,
     pub sidebar_width: f32,
     pub filter: Filter,

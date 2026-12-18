@@ -10,7 +10,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use seedfast_core::config::Config;
 use seedfast_core::import::ImportReport;
-use seedfast_gui::ui::{Action, FolderPurpose, ImportView, SettingsPane, SettingsView, settings};
+use seedfast_gui::ui::{
+    self, Action, FolderPurpose, ImportView, SettingsPane, SettingsView, ViewModel, settings,
+};
 
 fn open(settings_view: SettingsView) -> Harness<'static, Frame> {
     let mut vm = view_model(Vec::new(), &[]);
@@ -152,4 +154,29 @@ fn escape_emits_close() {
     harness.run_steps(5);
 
     assert_eq!(harness.state().actions, [Action::CloseSettings]);
+}
+
+#[test]
+fn settings_stay_editable_after_the_engine_failed_to_start() {
+    let vm = ViewModel {
+        snapshot: None,
+        engine_failed: Some("The listen port is in use".to_owned()),
+        config: Some(Config::default()),
+        settings: Some(pane(SettingsPane::Api)),
+        ..view_model(Vec::new(), &[])
+    };
+    let mut harness = harness(vm, ui::root);
+    harness.run_steps(5);
+
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Enable API")
+        .click();
+    harness.run_steps(5);
+
+    let mut expected = Config::default();
+    expected.api.enabled = true;
+    assert_eq!(
+        harness.state().actions,
+        [Action::SaveConfig(Box::new(expected))]
+    );
 }

@@ -72,8 +72,9 @@ pub(crate) async fn force_start(State(app): State<AppState>, params: Params) -> 
     }
 }
 
-pub(crate) async fn top_prio() -> Response {
-    text(StatusCode::CONFLICT, "Torrent queueing must be enabled")
+/// There is no queue to reorder.
+pub(crate) async fn queue_priority() -> Response {
+    StatusCode::OK.into_response()
 }
 
 pub(crate) async fn recheck(State(app): State<AppState>, params: Params) -> Response {

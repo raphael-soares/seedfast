@@ -106,6 +106,7 @@ impl Ticker {
             .last_save
             .is_none_or(|last| now.duration_since(last).unsigned_abs() >= SAVE_EVERY);
         if due {
+            engine.checkpoint_counters();
             engine.save()?;
             self.last_save = Some(now);
         }
