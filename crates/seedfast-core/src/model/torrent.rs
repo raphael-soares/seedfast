@@ -28,31 +28,45 @@ pub enum State {
     Unknown,
 }
 
+/// The engine's names for the states.
+const NAMES: [(State, &str); 19] = [
+    (State::Error, "error"),
+    (State::MissingFiles, "missingFiles"),
+    (State::Uploading, "uploading"),
+    (State::StoppedUp, "stoppedUP"),
+    (State::QueuedUp, "queuedUP"),
+    (State::StalledUp, "stalledUP"),
+    (State::CheckingUp, "checkingUP"),
+    (State::ForcedUp, "forcedUP"),
+    (State::Allocating, "allocating"),
+    (State::Downloading, "downloading"),
+    (State::MetaDl, "metaDL"),
+    (State::ForcedMetaDl, "forcedMetaDL"),
+    (State::StoppedDl, "stoppedDL"),
+    (State::QueuedDl, "queuedDL"),
+    (State::StalledDl, "stalledDL"),
+    (State::CheckingDl, "checkingDL"),
+    (State::ForcedDl, "forcedDL"),
+    (State::CheckingResumeData, "checkingResumeData"),
+    (State::Moving, "moving"),
+];
+
 impl State {
     #[must_use]
     pub fn parse(value: &str) -> Self {
-        match value {
-            "error" => Self::Error,
-            "missingFiles" => Self::MissingFiles,
-            "uploading" => Self::Uploading,
-            "stoppedUP" => Self::StoppedUp,
-            "queuedUP" => Self::QueuedUp,
-            "stalledUP" => Self::StalledUp,
-            "checkingUP" => Self::CheckingUp,
-            "forcedUP" => Self::ForcedUp,
-            "allocating" => Self::Allocating,
-            "downloading" => Self::Downloading,
-            "metaDL" => Self::MetaDl,
-            "forcedMetaDL" => Self::ForcedMetaDl,
-            "stoppedDL" => Self::StoppedDl,
-            "queuedDL" => Self::QueuedDl,
-            "stalledDL" => Self::StalledDl,
-            "checkingDL" => Self::CheckingDl,
-            "forcedDL" => Self::ForcedDl,
-            "checkingResumeData" => Self::CheckingResumeData,
-            "moving" => Self::Moving,
-            _ => Self::Unknown,
-        }
+        NAMES
+            .iter()
+            .find(|(_, name)| *name == value)
+            .map_or(Self::Unknown, |(state, _)| *state)
+    }
+
+    /// The engine's name, as `parse` reads it; `unknown` for [`State::Unknown`].
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        NAMES
+            .iter()
+            .find(|(state, _)| *state == self)
+            .map_or("unknown", |(_, name)| name)
     }
 
     /// Every piece is on disk: the states qBittorrent names `*UP`.
