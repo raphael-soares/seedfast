@@ -1,7 +1,6 @@
-use jiff::Timestamp;
-use serde_json::{Map, Value};
+use std::path::PathBuf;
 
-use crate::json::Fields;
+use jiff::Timestamp;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum State {
@@ -146,77 +145,50 @@ impl State {
     }
 }
 
-/// One torrent as the engine last described it.
+/// One torrent as the engine last described it. Field names follow
+/// qBittorrent's, which the API serves as they are.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Torrent {
+    /// Lowercase hex info-hash (v1).
     pub hash: String,
     pub name: String,
+    /// Bytes of the selected files.
     pub size: u64,
+    /// 0 to 1, of the selected files.
     pub progress: f64,
     pub state: State,
+    /// Bytes per second.
     pub dlspeed: u64,
     pub upspeed: u64,
+    /// Seconds left; `None` when unknown or done.
     pub eta: Option<u64>,
     pub ratio: f64,
+    /// Connected peers that have everything.
     pub num_seeds: u64,
+    /// Other connected peers.
     pub num_leechs: u64,
-    /// `None` until the engine knows it (it reports -1).
-    pub availability: Option<f64>,
     pub category: String,
     pub tags: Vec<String>,
     pub added_on: Option<Timestamp>,
     pub completion_on: Option<Timestamp>,
-    pub save_path: String,
+    pub save_path: PathBuf,
+    /// The torrent's folder for a multi-file torrent, its file otherwise.
+    pub content_path: PathBuf,
+    /// All time, including before a move or an import.
     pub downloaded: u64,
+    pub uploaded: u64,
+    /// Bytes of the selected files on disk.
     pub completed: u64,
+    pub seeding_time: u64,
     pub magnet_uri: String,
-    /// The tracker the engine announces to now; empty when none works.
-    pub tracker: String,
     /// The hosts of every tracker the torrent has.
     pub trackers: Vec<String>,
     pub has_metadata: bool,
+    /// What the engine said went wrong, for [`State::Error`].
+    pub error: Option<String>,
 }
 
 impl Torrent {
-    pub(crate) fn from_map(hash: &str, map: &Map<String, Value>, trackers: Vec<String>) -> Self {
-        let f = Fields(map);
-        let tags = f
-            .text("tags")
-            .split(',')
-            .map(str::trim)
-            .filter(|tag| !tag.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
-        Self {
-            hash: hash.to_owned(),
-            name: f.text("name"),
-            size: f.count("size"),
-            progress: f.real("progress"),
-            state: State::parse(&f.text("state")),
-            dlspeed: f.count("dlspeed"),
-            upspeed: f.count("upspeed"),
-            eta: f.eta("eta"),
-            ratio: f.real("ratio"),
-            num_seeds: f.count("num_seeds"),
-            num_leechs: f.count("num_leechs"),
-            availability: f.known_real("availability"),
-            category: f.text("category"),
-            tags,
-            added_on: f.time("added_on"),
-            completion_on: f.time("completion_on"),
-            save_path: f.text("save_path"),
-            downloaded: f.count("downloaded"),
-            completed: f.count("completed"),
-            magnet_uri: f.text("magnet_uri"),
-            tracker: f.text("tracker"),
-            trackers,
-            has_metadata: map
-                .get("has_metadata")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-        }
-    }
-
     /// Download or upload is moving right now (the WebUI's "Active").
     #[must_use]
     pub fn is_active(&self) -> bool {
@@ -233,27 +205,14 @@ impl Torrent {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+/// The whole engine at a glance.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerState {
+    /// Bytes per second.
     pub dl_info_speed: u64,
     pub up_info_speed: u64,
     /// `None` when unlimited.
     pub dl_rate_limit: Option<u64>,
     pub up_rate_limit: Option<u64>,
     pub use_alt_speed_limits: bool,
-    pub connection_status: String,
-}
-
-impl ServerState {
-    pub(crate) fn from_map(map: &Map<String, Value>) -> Self {
-        let f = Fields(map);
-        Self {
-            dl_info_speed: f.count("dl_info_speed"),
-            up_info_speed: f.count("up_info_speed"),
-            dl_rate_limit: f.limit("dl_rate_limit"),
-            up_rate_limit: f.limit("up_rate_limit"),
-            use_alt_speed_limits: f.flag("use_alt_speed_limits"),
-            connection_status: f.text("connection_status"),
-        }
-    }
 }

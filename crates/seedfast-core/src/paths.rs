@@ -16,15 +16,24 @@ pub struct Paths {
     pub home: PathBuf,
     pub config_home: PathBuf,
     pub state_home: PathBuf,
+    pub data_home: PathBuf,
+    /// `XDG_RUNTIME_DIR`, where the control socket lives; `None` when unset.
+    pub runtime_dir: Option<PathBuf>,
+    /// `XDG_DOWNLOAD_DIR` when the environment names it, else `~/Downloads`.
+    pub download_dir: PathBuf,
 }
 
 impl Paths {
+    /// Every folder under `root`, for tests.
     #[must_use]
-    pub fn new(home: PathBuf, config_home: PathBuf, state_home: PathBuf) -> Self {
+    pub fn under(root: &std::path::Path) -> Self {
         Self {
-            home,
-            config_home,
-            state_home,
+            home: root.join("home"),
+            config_home: root.join("config"),
+            state_home: root.join("state"),
+            data_home: root.join("data"),
+            runtime_dir: Some(root.join("run")),
+            download_dir: root.join("downloads"),
         }
     }
 
@@ -57,6 +66,9 @@ impl Paths {
         Ok(Self {
             config_home: xdg("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
             state_home: xdg("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local/state")),
+            data_home: xdg("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")),
+            runtime_dir: absolute("XDG_RUNTIME_DIR"),
+            download_dir: absolute("XDG_DOWNLOAD_DIR").unwrap_or_else(|| home.join("Downloads")),
             home,
         })
     }
@@ -75,6 +87,34 @@ impl Paths {
     #[must_use]
     pub fn state_dir(&self) -> PathBuf {
         self.state_home.join(APP_DIR)
+    }
+
+    /// The engine's persistence and seedfast's store.
+    #[must_use]
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_home.join(APP_DIR)
+    }
+
+    /// librqbit's own persistence folder.
+    #[must_use]
+    pub fn engine_dir(&self) -> PathBuf {
+        self.data_dir().join("engine")
+    }
+
+    /// Categories, tags, history and pending magnets.
+    #[must_use]
+    pub fn store_file(&self) -> PathBuf {
+        self.data_dir().join("store.json")
+    }
+
+    /// Where the running app listens for the CLI; in the state folder when
+    /// there is no runtime folder.
+    #[must_use]
+    pub fn control_socket(&self) -> PathBuf {
+        self.runtime_dir
+            .as_ref()
+            .map_or_else(|| self.state_dir(), |dir| dir.join(APP_DIR))
+            .join("control.sock")
     }
 
     /// Where a theme template (Noctalia) drops color files.
@@ -114,6 +154,15 @@ mod tests {
         assert_eq!(
             paths.state_dir(),
             Path::new("/home/ada/.local/state/seedfast")
+        );
+        assert_eq!(
+            paths.store_file(),
+            Path::new("/home/ada/.local/share/seedfast/store.json")
+        );
+        assert_eq!(paths.download_dir, Path::new("/home/ada/Downloads"));
+        assert_eq!(
+            paths.control_socket(),
+            Path::new("/home/ada/.local/state/seedfast/control.sock")
         );
     }
 

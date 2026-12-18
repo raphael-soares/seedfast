@@ -8,9 +8,6 @@ check:
 test:
     cargo nextest run --workspace
 
-capture-fixtures:
-    crates/seedfast-testkit/capture_fixtures.sh
-
 dev-env:
     mkdir -p .dev/config/seedfast .dev/state .dev/data .dev/run
 

@@ -1,6 +1,6 @@
 //! What the window draws from: the engine's state as of the last poll.
 
-use seedfast_core::model::{CategoryNode, Model, ServerState, Torrent};
+use seedfast_core::model::{self, CategoryNode, ServerState, Torrent};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -10,20 +10,21 @@ pub struct Snapshot {
     /// Tracker hosts and how many torrents use each.
     pub trackers: Vec<(String, usize)>,
     pub server: ServerState,
-    /// The engine runs on this machine, so its folders can be opened here.
-    pub loopback: bool,
 }
 
 impl Snapshot {
     #[must_use]
-    pub fn of(model: &Model, loopback: bool) -> Self {
+    pub fn of<'a>(
+        torrents: Vec<Torrent>,
+        known_categories: impl IntoIterator<Item = &'a str>,
+        server: ServerState,
+    ) -> Self {
         Self {
-            torrents: model.torrents().collect(),
-            categories: model.categories(),
-            tags: model.tags(),
-            trackers: model.trackers(),
-            server: model.server(),
-            loopback,
+            categories: model::categories(known_categories, &torrents),
+            tags: model::tags(&torrents),
+            trackers: model::trackers(&torrents),
+            torrents,
+            server,
         }
     }
 

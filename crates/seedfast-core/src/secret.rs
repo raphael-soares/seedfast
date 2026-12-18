@@ -1,7 +1,3 @@
-//! Where the Web API password lives: the Secret portal's keyring file inside
-//! the sandbox, the host's Secret Service outside it (or when there is no
-//! portal). Never in the config file.
-
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;

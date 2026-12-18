@@ -39,7 +39,6 @@ zbus.workspace = true
 
 [dev-dependencies]
 egui_kittest.workspace = true
-seedfast-testkit = { path = "../seedfast-testkit" }
 tempfile.workspace = true
 
 [lints]

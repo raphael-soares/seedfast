@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use fastframe_shell::window::Geometry;
 use fastframe_shell::{Closed, Headless, Resident, Waker};
-use seedfast_core::endpoint::Endpoint;
 use seedfast_core::paths::Paths;
 
 use crate::backend::{Backend, Command, Event};
@@ -14,7 +13,7 @@ use crate::gui_state::GuiState;
 use crate::instance::{Inbox, Request};
 use crate::snapshot::Snapshot;
 use crate::theme::{self, Palette, ThemeChoice, Themes};
-use crate::ui::{self, Action, ConnectView, ViewModel};
+use crate::ui::{self, Action, ViewModel};
 
 const APP_ID: &str = "seedfast-gui";
 const TITLE: &str = "Torrents";
@@ -55,9 +54,8 @@ pub struct App {
     /// The desktop's colour scheme once the portal has answered.
     system_dark: Option<bool>,
     installed: Option<Palette>,
-    connect: Option<ConnectView>,
     snapshot: Option<Arc<Snapshot>>,
-    offline: Option<String>,
+    engine_failed: Option<String>,
     error: Option<String>,
     /// Magnets and `.torrent` paths handed to this run, oldest first.
     adds: Vec<String>,
@@ -70,7 +68,7 @@ pub struct App {
 }
 
 impl App {
-    /// Starts the backend, which connects to the active profile at once.
+    /// Starts the backend, which starts the engine at once.
     ///
     /// # Errors
     /// The backend thread cannot be created.
@@ -85,9 +83,8 @@ impl App {
             themes: Themes::load(&paths.themes_dir()),
             system_dark: None,
             installed: None,
-            connect: None,
             snapshot: None,
-            offline: None,
+            engine_failed: None,
             error: None,
             adds: Vec::new(),
             window_hidden: false,
@@ -120,9 +117,8 @@ impl App {
 
     fn view_model(&self) -> ViewModel {
         ViewModel {
-            connect: self.connect.clone(),
             snapshot: self.snapshot.clone(),
-            offline: self.offline.clone(),
+            engine_failed: self.engine_failed.clone(),
             error: self.error.clone(),
             sidebar_width: self.gui.sidebar_width,
         }
@@ -162,23 +158,11 @@ impl App {
 
     fn handle_event(&mut self, event: Event) {
         match event {
-            Event::NeedsConnection { endpoint, error } => {
-                self.connect = Some(ConnectView {
-                    endpoint,
-                    error,
-                    busy: false,
-                });
-                self.snapshot = None;
-                self.offline = None;
+            Event::EngineFailed(reason) => {
+                self.engine_failed = Some(reason);
                 self.wants_show = true;
             }
-            Event::Connected { version } => {
-                log::info!("connected to qBittorrent {version}");
-                self.connect = None;
-            }
             Event::Snapshot(snapshot) => self.snapshot = Some(snapshot),
-            Event::Offline(detail) => self.offline = Some(detail),
-            Event::Online => self.offline = None,
             Event::Alert(alert) => log::info!("{alert:?}"),
             Event::Failed(text) => self.error = Some(text),
             Event::SystemDark(dark) => self.system_dark = Some(dark),
@@ -266,19 +250,6 @@ impl App {
 
     fn apply(&mut self, action: Action, ctx: &egui::Context) {
         match action {
-            Action::Connect {
-                url,
-                username,
-                password,
-            } => {
-                let endpoint = Endpoint { url, username };
-                if let Some(view) = &mut self.connect {
-                    view.endpoint = endpoint.clone();
-                    view.error = None;
-                    view.busy = true;
-                }
-                self.backend.send(Command::Connect { endpoint, password });
-            }
             Action::Op(op) => {
                 self.error = None;
                 self.backend.send(Command::Run(op));
