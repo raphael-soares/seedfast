@@ -51,6 +51,8 @@ pub struct Pending {
     pub tags: BTreeSet<String>,
     pub save_path: Option<PathBuf>,
     pub only_files: Option<Vec<usize>>,
+    /// Added stopped once the metadata arrives.
+    pub stopped: bool,
     pub added_on: Timestamp,
 }
 

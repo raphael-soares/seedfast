@@ -2,6 +2,7 @@
 
 pub mod alerts;
 pub mod config;
+pub mod engine;
 pub mod magnet;
 pub mod model;
 pub mod paths;

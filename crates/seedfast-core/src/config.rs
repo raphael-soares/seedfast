@@ -32,6 +32,8 @@ pub struct EngineConfig {
     pub listen_port: u16,
     pub dht: bool,
     pub upnp: bool,
+    /// Local service discovery: peers on the same network.
+    pub lsd: bool,
 }
 
 impl Default for EngineConfig {
@@ -41,6 +43,7 @@ impl Default for EngineConfig {
             listen_port: 0,
             dht: true,
             upnp: true,
+            lsd: true,
         }
     }
 }
@@ -201,7 +204,7 @@ mod tests {
         assert!(!config.api.enabled);
         assert_eq!(config.api.bind, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(config.api.port, 8080);
-        assert!(config.engine.dht && config.engine.upnp);
+        assert!(config.engine.dht && config.engine.upnp && config.engine.lsd);
         assert_eq!(config.goals, Goals::default());
         assert_eq!(config.notifications.stall_minutes, 30);
         assert_eq!(config.download_dir(&paths), paths.download_dir);
