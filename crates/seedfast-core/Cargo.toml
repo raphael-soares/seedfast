@@ -7,8 +7,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+jiff.workspace = true
 log.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 rustls.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
