@@ -1,0 +1,21 @@
+[package]
+name = "seedfast-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "seedfast_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "seedfast-gui"
+path = "src/main.rs"
+
+[dependencies]
+seedfast-core = { path = "../seedfast-core" }
+
+[lints]
+workspace = true

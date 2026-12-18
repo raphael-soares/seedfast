@@ -1,0 +1,17 @@
+[package]
+name = "seedfast-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "seedfast"
+path = "src/main.rs"
+
+[dependencies]
+seedfast-core = { path = "../seedfast-core" }
+
+[lints]
+workspace = true
