@@ -151,6 +151,7 @@ fn run(start_hidden: bool, request: Request) -> anyhow::Result<ExitCode> {
     let app = App::new(&paths, &waker, inbox, gui).context("cannot start the backend")?;
     Shell::new(app, &waker)
         .start_hidden(start_hidden)
+        .idle(fastframe_tray::idle)
         .run(|lease: Lease<App>| {
             let geometry = lease.peek(App::geometry);
             eframe::run_native(

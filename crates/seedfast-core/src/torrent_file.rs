@@ -1,6 +1,8 @@
 //! The torrent id of a `.torrent` file, without decoding the whole file:
 //! the hash of the raw bytes of its `info` dictionary.
 
+use std::collections::BTreeMap;
+
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
@@ -34,6 +36,121 @@ pub fn info_hash_of_file(bytes: &[u8]) -> Result<String, BencodeError> {
         Ok(hex::encode(Sha1::digest(info)))
     } else {
         Ok(hex::encode(&Sha256::digest(info)[..20]))
+    }
+}
+
+/// How deep lists and dictionaries may nest before a file is refused.
+const MAX_DEPTH: usize = 64;
+
+/// A decoded bencode value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Int(i64),
+    Bytes(Vec<u8>),
+    List(Vec<Value>),
+    Dict(BTreeMap<Vec<u8>, Value>),
+}
+
+impl Value {
+    /// The value under `key` when this is a dictionary.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&Self> {
+        match self {
+            Self::Dict(entries) => entries.get(key.as_bytes()),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            Self::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// The string when it is valid UTF-8.
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        self.as_bytes()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+    }
+
+    #[must_use]
+    pub fn as_list(&self) -> Option<&[Self]> {
+        match self {
+            Self::List(items) => Some(items),
+            _ => None,
+        }
+    }
+}
+
+/// Decodes the value at the start of `bytes`; anything after it is ignored.
+///
+/// # Errors
+/// When the bytes are not bencode, end too soon or nest too deep.
+pub fn decode(bytes: &[u8]) -> Result<Value, BencodeError> {
+    decode_at(bytes, 0, 0).map(|(value, _)| value)
+}
+
+fn decode_at(bytes: &[u8], at: usize, depth: usize) -> Result<(Value, usize), BencodeError> {
+    if depth > MAX_DEPTH {
+        return Err(BencodeError::Invalid(at));
+    }
+    match bytes.get(at) {
+        None => Err(BencodeError::Truncated),
+        Some(b'i') => {
+            let end = find(bytes, at + 1, b'e')?;
+            let number = std::str::from_utf8(&bytes[at + 1..end])
+                .ok()
+                .and_then(|digits| digits.parse().ok())
+                .ok_or(BencodeError::Invalid(at))?;
+            Ok((Value::Int(number), end + 1))
+        }
+        Some(b'l') => {
+            let mut items = Vec::new();
+            let mut pos = at + 1;
+            loop {
+                match bytes.get(pos) {
+                    None => return Err(BencodeError::Truncated),
+                    Some(b'e') => return Ok((Value::List(items), pos + 1)),
+                    Some(_) => {
+                        let (item, end) = decode_at(bytes, pos, depth + 1)?;
+                        items.push(item);
+                        pos = end;
+                    }
+                }
+            }
+        }
+        Some(b'd') => {
+            let mut entries = BTreeMap::new();
+            let mut pos = at + 1;
+            loop {
+                match bytes.get(pos) {
+                    None => return Err(BencodeError::Truncated),
+                    Some(b'e') => return Ok((Value::Dict(entries), pos + 1)),
+                    Some(_) => {
+                        let (key, start) = string(bytes, pos)?;
+                        let (value, end) = decode_at(bytes, start + key.len(), depth + 1)?;
+                        entries.insert(key.to_vec(), value);
+                        pos = end;
+                    }
+                }
+            }
+        }
+        Some(b'0'..=b'9') => {
+            let (text, start) = string(bytes, at)?;
+            Ok((Value::Bytes(text.to_vec()), start + text.len()))
+        }
+        Some(_) => Err(BencodeError::Invalid(at)),
     }
 }
 
@@ -110,7 +227,7 @@ fn find(bytes: &[u8], from: usize, byte: u8) -> Result<usize, BencodeError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BencodeError, info_hash_of_file};
+    use super::{BencodeError, Value, decode, info_hash_of_file};
 
     #[test]
     fn v2_only_files_use_truncated_sha256() {
@@ -139,5 +256,31 @@ mod tests {
             info_hash_of_file(b"d4:info99999999999999999999999:xe"),
             Err(BencodeError::Invalid(7))
         );
+    }
+
+    #[test]
+    fn decodes_nested_values() {
+        let value = decode(b"d1:ai-3e1:bl3:one3:twoe1:cd1:xi0eee").unwrap();
+
+        assert_eq!(value.get("a").and_then(Value::as_int), Some(-3));
+        let items = value.get("b").and_then(Value::as_list).unwrap();
+        assert_eq!(items[1].as_str(), Some("two"));
+        assert_eq!(
+            value
+                .get("c")
+                .and_then(|c| c.get("x"))
+                .and_then(Value::as_int),
+            Some(0)
+        );
+        assert_eq!(value.get("missing"), None);
+    }
+
+    #[test]
+    fn damaged_or_too_deep_values_are_errors() {
+        assert_eq!(decode(b"d1:ai3e"), Err(BencodeError::Truncated));
+        assert_eq!(decode(b"ixe"), Err(BencodeError::Invalid(0)));
+        assert_eq!(decode(b"x"), Err(BencodeError::Invalid(0)));
+        let deep = [vec![b'l'; 1000], vec![b'e'; 1000]].concat();
+        assert!(matches!(decode(&deep), Err(BencodeError::Invalid(_))));
     }
 }

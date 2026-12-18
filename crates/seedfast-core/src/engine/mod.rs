@@ -3,6 +3,7 @@
 //! API; clones are handles to the same engine.
 
 mod add;
+mod categories;
 mod relocate;
 pub mod state;
 pub mod ticker;
@@ -191,7 +192,7 @@ fn placement(handle: &ManagedTorrent) -> Placement {
     }
 }
 
-fn magnet_uri(hash: &str, name: &str, trackers: &[String]) -> String {
+pub(crate) fn magnet_uri(hash: &str, name: &str, trackers: &[String]) -> String {
     let mut uri = format!("magnet:?xt=urn:btih:{hash}&dn={}", percent(name));
     for tracker in trackers {
         uri.push_str("&tr=");
@@ -292,11 +293,11 @@ impl Engine {
         saved
     }
 
-    fn store(&self) -> MutexGuard<'_, Store> {
+    pub(crate) fn store(&self) -> MutexGuard<'_, Store> {
         lock(&self.inner.store)
     }
 
-    fn save(&self) -> Result<(), EngineError> {
+    pub(crate) fn save(&self) -> Result<(), EngineError> {
         let store = self.store();
         store.save(&self.inner.store_path)?;
         Ok(())

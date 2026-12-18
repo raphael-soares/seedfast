@@ -1,5 +1,8 @@
 //! What the window draws from: the engine's state as of the last poll.
 
+use std::path::PathBuf;
+
+use seedfast_core::engine::{Engine, FileEntry, Peer};
 use seedfast_core::model::{self, CategoryNode, ServerState, Torrent};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -10,6 +13,10 @@ pub struct Snapshot {
     /// Tracker hosts and how many torrents use each.
     pub trackers: Vec<(String, usize)>,
     pub server: ServerState,
+    /// Every category the engine knows and its own folder, if any.
+    pub category_folders: Vec<(String, Option<PathBuf>)>,
+    /// Where a torrent without a category folder goes.
+    pub default_dir: PathBuf,
 }
 
 impl Snapshot {
@@ -25,6 +32,8 @@ impl Snapshot {
             trackers: model::trackers(&torrents),
             torrents,
             server,
+            category_folders: Vec::new(),
+            default_dir: PathBuf::new(),
         }
     }
 
@@ -32,5 +41,29 @@ impl Snapshot {
     #[must_use]
     pub fn all_stopped(&self) -> bool {
         !self.torrents.is_empty() && self.torrents.iter().all(|t| t.state.is_stopped())
+    }
+}
+
+/// What the detail pane shows for one torrent; polled only while it shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DetailData {
+    pub hash: String,
+    pub files: Vec<FileEntry>,
+    pub trackers: Vec<String>,
+    pub peers: Vec<Peer>,
+    /// One entry per piece: whether it is on disk.
+    pub pieces: Vec<bool>,
+}
+
+impl DetailData {
+    #[must_use]
+    pub fn of(engine: &Engine, hash: &str) -> Self {
+        Self {
+            hash: hash.to_owned(),
+            files: engine.files(hash),
+            trackers: engine.trackers(hash),
+            peers: engine.peers(hash),
+            pieces: engine.pieces(hash),
+        }
     }
 }

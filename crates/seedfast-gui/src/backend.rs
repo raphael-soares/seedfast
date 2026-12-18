@@ -2,35 +2,102 @@
 //! keeps beside it, runs what the window asks and reports back as
 //! [`Event`]s.
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fastframe_shell::Waker;
-use seedfast_core::alerts::Alert;
+use jiff::Timestamp;
+use seedfast_core::alerts::{Alert, Watch};
+use seedfast_core::config::Config;
+use seedfast_core::engine::ticker::Ticker;
+use seedfast_core::engine::{AddRequest, AddSource, Engine, EngineError, Inspected};
+use seedfast_core::import::{self, ImportReport};
 use seedfast_core::paths::Paths;
+use seedfast_core::secret::{Secrets, secrets_from_env};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::AbortHandle;
 
 use crate::gui_state::{self, GuiState};
-use crate::snapshot::Snapshot;
+use crate::snapshot::{DetailData, Snapshot};
 use crate::theme::Themes;
+use crate::ui::FolderPurpose;
 
 const SNAPSHOT_VISIBLE: Duration = Duration::from_secs(1);
 const SNAPSHOT_HIDDEN: Duration = Duration::from_secs(5);
+const TICK: Duration = Duration::from_secs(1);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const WORKER_STOPPED: &str = "seedfast's background worker stopped. Restart seedfast.";
+const NOT_RUNNING: &str = "The torrent engine is not running.";
+/// Opens folders. In the Flatpak sandbox the runtime's `xdg-open` goes
+/// through the `OpenURI` portal.
+const OPENER: &str = "xdg-open";
+/// The keyring item of the API password.
+const API_SECRET: &str = "api";
+/// A `.torrent` larger than this is not a torrent file.
+const TORRENT_FILE_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// One change to the torrents. An empty list means every torrent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     Start(Vec<String>),
     Stop(Vec<String>),
+    Delete {
+        hashes: Vec<String>,
+        with_files: bool,
+    },
+    Recheck(Vec<String>),
+    SetCategory {
+        hashes: Vec<String>,
+        category: String,
+    },
+    AddTags {
+        hashes: Vec<String>,
+        tags: BTreeSet<String>,
+    },
+    RemoveTags {
+        hashes: Vec<String>,
+        tags: BTreeSet<String>,
+    },
+    Relocate {
+        hashes: Vec<String>,
+        to: PathBuf,
+    },
+    /// The files to download; the others are skipped.
+    SetOnlyFiles {
+        hash: String,
+        files: Vec<usize>,
+    },
 }
 
 #[derive(Debug)]
 pub enum Command {
     SetVisible(bool),
     Run(Op),
+    Add(AddRequest),
+    /// Reads a torrent's name and files; a magnet fetches them first.
+    Inspect(AddSource),
+    CancelInspect,
+    /// The torrent the detail pane shows; `None` when it is closed.
+    Detail(Option<String>),
+    SaveConfig(Config),
+    /// Keeps the API password in the keyring; empty removes it.
+    SetApiPassword(String),
+    /// Creates the category or changes its folder.
+    SaveCategory {
+        name: String,
+        folder: Option<PathBuf>,
+    },
+    RemoveCategory(String),
+    /// Imports a qBittorrent `BT_backup` folder.
+    Import(PathBuf),
+    PickFolder(FolderPurpose),
+    PickTorrentFile,
+    /// Reads a `.torrent` the user dropped or another process handed over.
+    LoadTorrent(PathBuf),
+    OpenFolder(PathBuf),
     SaveGui(GuiState),
     ReloadThemes,
     Shutdown,
@@ -40,8 +107,30 @@ pub enum Command {
 pub enum Event {
     /// The engine could not start; the reason, in words.
     EngineFailed(String),
+    /// The engine is running with this configuration.
+    Running(Config),
     Snapshot(Arc<Snapshot>),
+    Detail(Arc<DetailData>),
+    Inspected(Result<Inspected, String>),
+    /// `None` when the chooser was cancelled.
+    FolderPicked {
+        purpose: FolderPurpose,
+        path: Option<PathBuf>,
+    },
+    /// A `.torrent` file's name and bytes.
+    TorrentLoaded {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    Added(String),
+    /// The torrent being added is already in the list.
+    Exists(String),
+    /// Whether the keyring holds a password for the API.
+    ApiPassword(bool),
+    Imported(Result<Arc<ImportReport>, String>),
     Alert(Alert),
+    /// Something worth knowing that is not a failure.
+    Notice(String),
     Failed(String),
     SystemDark(bool),
     Themes(Themes),
@@ -69,6 +158,10 @@ impl Emitter {
             self.waker.wake();
         }
     }
+
+    fn fail(&self, err: &EngineError) {
+        self.send(Event::Failed(err.to_string()));
+    }
 }
 
 #[derive(Debug)]
@@ -81,7 +174,7 @@ pub struct Backend {
 }
 
 impl Backend {
-    /// Starts the thread, which connects to the active profile right away.
+    /// Starts the thread, which starts the engine right away.
     ///
     /// # Errors
     /// The thread cannot be created.
@@ -96,7 +189,7 @@ impl Backend {
             .name("seedfast-backend".into())
             .spawn(move || {
                 let runtime = match tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
+                    .worker_threads(4)
                     .enable_all()
                     .build()
                 {
@@ -136,7 +229,7 @@ impl Backend {
     }
 
     /// Finishes what was already sent (a last save of the window's state
-    /// among it) and stops the thread.
+    /// among it), stops the engine and the thread.
     pub fn shutdown(&mut self) {
         let _ = self.commands.send(Command::Shutdown);
         if let Some(thread) = self.thread.take()
@@ -164,13 +257,332 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     }
 }
 
+/// Runs `work` on a thread of its own, outside the runtime: the keyring
+/// runs a runtime of its own, which tokio refuses inside another.
+async fn outside_runtime<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("seedfast-keyring".into())
+        .spawn(move || {
+            let _ = sender.send(work());
+        });
+    if let Err(err) = spawned {
+        log::error!("cannot start a keyring thread: {err}");
+        return None;
+    }
+    receiver.await.ok()
+}
+
+fn stall_after(config: &Config) -> Duration {
+    Duration::from_secs(u64::from(config.notifications.stall_minutes) * 60)
+}
+
 struct Worker {
     paths: Arc<Paths>,
     emitter: Emitter,
     visible: bool,
+    config: Config,
+    engine: Option<Engine>,
+    ticker: Ticker,
+    watch: Watch,
+    detail: Option<String>,
+    inspect: Option<AbortHandle>,
+    control: Option<tokio::task::JoinHandle<()>>,
+    api: Option<tokio::task::JoinHandle<()>>,
+    secrets: Arc<dyn Secrets>,
+    last_snapshot: Option<Instant>,
 }
 
 impl Worker {
+    fn new(paths: Paths, emitter: Emitter) -> Self {
+        Self {
+            paths: Arc::new(paths),
+            emitter,
+            visible: true,
+            config: Config::default(),
+            engine: None,
+            ticker: Ticker::default(),
+            watch: Watch::new(Duration::MAX),
+            detail: None,
+            inspect: None,
+            control: None,
+            api: None,
+            secrets: Arc::from(secrets_from_env()),
+            last_snapshot: None,
+        }
+    }
+
+    async fn start_engine(&mut self) {
+        let config = match Config::load(&self.paths) {
+            Ok(config) => config,
+            Err(err) => {
+                self.emitter.send(Event::EngineFailed(err.to_string()));
+                return;
+            }
+        };
+        match Engine::start(&self.paths, &config).await {
+            Ok(engine) => {
+                self.watch = Watch::new(stall_after(&config));
+                self.ticker = Ticker::default();
+                self.control = Some(serve_control(engine.clone(), self.paths.control_socket()));
+                self.engine = Some(engine);
+                self.last_snapshot = None;
+                self.emitter.send(Event::Running(config.clone()));
+            }
+            Err(err) => self.emitter.send(Event::EngineFailed(err.to_string())),
+        }
+        self.config = config;
+        self.restart_api().await;
+    }
+
+    async fn api_password(&self) -> Option<String> {
+        let secrets = Arc::clone(&self.secrets);
+        match outside_runtime(move || secrets.get(API_SECRET)).await {
+            Some(Ok(password)) => password,
+            Some(Err(err)) => {
+                log::warn!("cannot read the API password: {err}");
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Stops the API server and starts it again when it is on.
+    async fn restart_api(&mut self) {
+        if let Some(api) = self.api.take() {
+            api.abort();
+            let _ = api.await;
+        }
+        let password = self.api_password().await;
+        self.emitter.send(Event::ApiPassword(password.is_some()));
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        if !self.config.api.enabled {
+            return;
+        }
+        let config = self.config.api.clone();
+        let emitter = self.emitter.clone();
+        self.api = Some(tokio::spawn(async move {
+            if let Err(err) =
+                seedfast_api::serve(engine, config, password, std::future::pending()).await
+            {
+                emitter.send(Event::Failed(format!(
+                    "Radarr and Sonarr cannot connect: {err}"
+                )));
+            }
+        }));
+    }
+
+    async fn set_api_password(&mut self, password: String) {
+        let secrets = Arc::clone(&self.secrets);
+        let url = format!("http://{}:{}", self.config.api.bind, self.config.api.port);
+        let saved = outside_runtime(move || {
+            if password.is_empty() {
+                secrets.delete(API_SECRET)
+            } else {
+                secrets.put(API_SECRET, &url, &password)
+            }
+        })
+        .await;
+        if let Some(Err(err)) = saved {
+            self.emitter
+                .send(Event::Failed(format!("Cannot keep the password: {err}")));
+        }
+        self.restart_api().await;
+    }
+
+    fn save_category(&self, name: &str, folder: Option<PathBuf>) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let known = engine
+            .categories_with_folders()
+            .iter()
+            .any(|(category, _)| category == name);
+        let saved = if known {
+            engine.edit_category(name, folder)
+        } else {
+            engine.create_category(name, folder)
+        };
+        if let Err(err) = saved {
+            self.emitter.fail(&err);
+        }
+    }
+
+    fn remove_category(&self, name: String) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        if let Err(err) = engine.remove_categories(&[name]) {
+            self.emitter.fail(&err);
+        }
+    }
+
+    fn import(&self, folder: PathBuf) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let emitter = self.emitter.clone();
+        tokio::spawn(async move {
+            let scanned = blocking(move || import::scan(&folder)).await;
+            let result = match scanned {
+                Some(Ok(items)) => Ok(Arc::new(engine.import(items).await)),
+                Some(Err(err)) => Err(err.to_string()),
+                None => Err("The import stopped unexpectedly.".to_owned()),
+            };
+            emitter.send(Event::Imported(result));
+        });
+    }
+
+    async fn stop_engine(&mut self) {
+        if let Some(inspect) = self.inspect.take() {
+            inspect.abort();
+        }
+        if let Some(api) = self.api.take() {
+            api.abort();
+            let _ = api.await;
+        }
+        if let Some(control) = self.control.take() {
+            control.abort();
+            let _ = control.await;
+            let _ = std::fs::remove_file(self.paths.control_socket());
+        }
+        if let Some(engine) = self.engine.take()
+            && let Err(err) = engine.stop().await
+        {
+            log::warn!("stopping the engine: {err}");
+        }
+    }
+
+    /// The engine, or a failure event when it is not running.
+    fn engine(&self) -> Option<Engine> {
+        if self.engine.is_none() {
+            self.emitter.send(Event::Failed(NOT_RUNNING.to_owned()));
+        }
+        self.engine.clone()
+    }
+
+    async fn tick(&mut self) {
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let now = Timestamp::now();
+        if let Err(err) = self.ticker.tick(&engine, now, &self.config.goals).await {
+            log::warn!("seeding bookkeeping: {err}");
+        }
+        let current = engine.snapshot();
+        for alert in self.watch.observe(now, &current.torrents) {
+            self.emitter.send(Event::Alert(alert));
+        }
+        let due = self
+            .last_snapshot
+            .is_none_or(|last| last.elapsed() >= poll_interval(self.visible));
+        if !due {
+            return;
+        }
+        self.last_snapshot = Some(Instant::now());
+        let folders = engine.categories_with_folders();
+        let mut snapshot = Snapshot::of(
+            current.torrents,
+            folders.iter().map(|(name, _)| name.as_str()),
+            current.server,
+        );
+        snapshot.category_folders = folders;
+        snapshot.default_dir = engine.default_dir().to_path_buf();
+        self.emitter.send(Event::Snapshot(Arc::new(snapshot)));
+        if let Some(hash) = &self.detail {
+            self.emitter
+                .send(Event::Detail(Arc::new(DetailData::of(&engine, hash))));
+        }
+    }
+
+    fn run_op(&self, op: Op) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let emitter = self.emitter.clone();
+        tokio::spawn(async move {
+            if let Err(err) = apply(&engine, op, &emitter).await {
+                emitter.fail(&err);
+            }
+        });
+    }
+
+    fn add(&self, request: AddRequest) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let emitter = self.emitter.clone();
+        tokio::spawn(async move {
+            match engine.add(request).await {
+                Ok(hash) => emitter.send(Event::Added(hash)),
+                Err(EngineError::Exists(hash)) => emitter.send(Event::Exists(hash)),
+                Err(err) => emitter.fail(&err),
+            }
+        });
+    }
+
+    fn inspect(&mut self, source: AddSource) {
+        self.cancel_inspect();
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let emitter = self.emitter.clone();
+        let task = tokio::spawn(async move {
+            let result = engine.inspect(source).await.map_err(|err| err.to_string());
+            emitter.send(Event::Inspected(result));
+        });
+        self.inspect = Some(task.abort_handle());
+    }
+
+    fn cancel_inspect(&mut self) {
+        if let Some(inspect) = self.inspect.take() {
+            inspect.abort();
+        }
+    }
+
+    fn show_detail(&mut self, hash: Option<String>) {
+        self.detail = hash;
+        if let (Some(engine), Some(hash)) = (&self.engine, &self.detail) {
+            self.emitter
+                .send(Event::Detail(Arc::new(DetailData::of(engine, hash))));
+        }
+    }
+
+    async fn save_config(&mut self, config: Config) {
+        let path_owner = Arc::clone(&self.paths);
+        let saved = config.clone();
+        match blocking(move || saved.save(&path_owner)).await {
+            Some(Ok(())) => {}
+            Some(Err(err)) => {
+                self.emitter.send(Event::Failed(err.to_string()));
+                return;
+            }
+            None => return,
+        }
+        let restart = self.engine.is_none() || config.engine != self.config.engine;
+        if restart {
+            self.stop_engine().await;
+            self.start_engine().await;
+            return;
+        }
+        if let Some(engine) = &self.engine {
+            engine.set_limits(&config.limits);
+        }
+        if config.notifications != self.config.notifications {
+            self.watch = Watch::new(stall_after(&config));
+        }
+        let api_changed = config.api != self.config.api;
+        self.config = config;
+        if api_changed {
+            self.restart_api().await;
+        }
+        self.emitter.send(Event::Running(self.config.clone()));
+    }
+
     fn save_gui(&self, state: &GuiState) {
         let path = gui_state::file(&self.paths);
         let json = match state.to_json() {
@@ -198,6 +610,121 @@ impl Worker {
     }
 }
 
+/// The socket the CLI talks to, until the engine stops.
+fn serve_control(engine: Engine, socket: PathBuf) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if let Err(err) =
+            seedfast_core::control::serve(engine, &socket, std::future::pending()).await
+        {
+            log::warn!("the command line cannot reach seedfast: {err}");
+        }
+    })
+}
+
+fn pick_folder(purpose: FolderPurpose, emitter: Emitter) {
+    tokio::spawn(async move {
+        let path = rfd::AsyncFileDialog::new()
+            .set_title("Choose Folder")
+            .pick_folder()
+            .await
+            .map(|handle| handle.path().to_path_buf());
+        emitter.send(Event::FolderPicked { purpose, path });
+    });
+}
+
+fn pick_torrent_file(emitter: Emitter) {
+    tokio::spawn(async move {
+        let picked = rfd::AsyncFileDialog::new()
+            .set_title("Choose Torrent File")
+            .add_filter("Torrent files", &["torrent"])
+            .pick_file()
+            .await;
+        if let Some(handle) = picked {
+            load_torrent(handle.path().to_path_buf(), &emitter).await;
+        }
+    });
+}
+
+async fn load_torrent(path: PathBuf, emitter: &Emitter) {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let read = async {
+        let size = tokio::fs::metadata(&path).await?.len();
+        if size > TORRENT_FILE_LIMIT {
+            return Err(std::io::Error::other("too large for a torrent file"));
+        }
+        tokio::fs::read(&path).await
+    };
+    match read.await {
+        Ok(bytes) => emitter.send(Event::TorrentLoaded { name, bytes }),
+        Err(err) => emitter.send(Event::Failed(format!("{}: {err}", path.display()))),
+    }
+}
+
+fn open_folder(path: PathBuf, emitter: Emitter) {
+    tokio::spawn(async move {
+        if !tokio::fs::metadata(&path)
+            .await
+            .is_ok_and(|meta| meta.is_dir())
+        {
+            emitter.send(Event::Failed(format!("{} does not exist.", path.display())));
+            return;
+        }
+        let status = tokio::process::Command::new(OPENER)
+            .arg(&path)
+            .status()
+            .await;
+        if !status.is_ok_and(|status| status.success()) {
+            emitter.send(Event::Failed(format!("Cannot open {}.", path.display())));
+        }
+    });
+}
+
+/// Every torrent when `hashes` is empty.
+fn targets(engine: &Engine, hashes: Vec<String>) -> Vec<String> {
+    if hashes.is_empty() {
+        engine
+            .snapshot()
+            .torrents
+            .into_iter()
+            .map(|torrent| torrent.hash)
+            .collect()
+    } else {
+        hashes
+    }
+}
+
+async fn apply(engine: &Engine, op: Op, emitter: &Emitter) -> Result<(), EngineError> {
+    match op {
+        Op::Start(hashes) => engine.start_torrents(&targets(engine, hashes)).await,
+        Op::Stop(hashes) => engine.stop_torrents(&targets(engine, hashes)).await,
+        Op::Delete { hashes, with_files } => {
+            if let Some(warning) = engine.delete(&hashes, with_files).await? {
+                emitter.send(Event::Notice(warning));
+            }
+            Ok(())
+        }
+        Op::Recheck(hashes) => {
+            for hash in hashes {
+                engine.recheck(&hash).await?;
+            }
+            Ok(())
+        }
+        Op::SetCategory { hashes, category } => engine.set_category(&hashes, &category),
+        Op::AddTags { hashes, tags } => engine.add_tags(&hashes, &tags),
+        Op::RemoveTags { hashes, tags } => engine.remove_tags(&hashes, &tags),
+        Op::Relocate { hashes, to } => {
+            for hash in hashes {
+                engine.relocate(&hash, to.clone()).await?;
+            }
+            Ok(())
+        }
+        Op::SetOnlyFiles { hash, files } => engine.set_only_files(&hash, &files).await,
+    }
+}
+
 fn follow_appearance(emitter: Emitter) {
     tokio::spawn(async move {
         let publish = |dark| emitter.send(Event::SystemDark(dark));
@@ -209,27 +736,47 @@ fn follow_appearance(emitter: Emitter) {
 
 async fn run(paths: Paths, emitter: Emitter, mut commands: UnboundedReceiver<Command>) {
     follow_appearance(emitter.clone());
-    let mut worker = Worker {
-        paths: Arc::new(paths),
-        emitter,
-        visible: true,
-    };
+    let mut worker = Worker::new(paths, emitter);
+    worker.start_engine().await;
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let wait = poll_interval(worker.visible);
         tokio::select! {
             command = commands.recv() => {
                 let Some(command) = command else { break };
                 match command {
                     Command::Shutdown => break,
-                    Command::SetVisible(visible) => worker.visible = visible,
-                    Command::Run(op) => log::debug!("{op:?}"),
+                    Command::SetVisible(visible) => {
+                        worker.visible = visible;
+                        if visible {
+                            worker.last_snapshot = None;
+                        }
+                    }
+                    Command::Run(op) => worker.run_op(op),
+                    Command::Add(request) => worker.add(request),
+                    Command::Inspect(source) => worker.inspect(source),
+                    Command::CancelInspect => worker.cancel_inspect(),
+                    Command::Detail(hash) => worker.show_detail(hash),
+                    Command::SaveConfig(config) => worker.save_config(config).await,
+                    Command::SetApiPassword(password) => worker.set_api_password(password).await,
+                    Command::SaveCategory { name, folder } => worker.save_category(&name, folder),
+                    Command::RemoveCategory(name) => worker.remove_category(name),
+                    Command::Import(folder) => worker.import(folder),
+                    Command::PickFolder(purpose) => pick_folder(purpose, worker.emitter.clone()),
+                    Command::PickTorrentFile => pick_torrent_file(worker.emitter.clone()),
+                    Command::LoadTorrent(path) => {
+                        let emitter = worker.emitter.clone();
+                        tokio::spawn(async move { load_torrent(path, &emitter).await });
+                    }
+                    Command::OpenFolder(path) => open_folder(path, worker.emitter.clone()),
                     Command::SaveGui(state) => worker.save_gui(&state),
                     Command::ReloadThemes => worker.reload_themes(),
                 }
             }
-            () = tokio::time::sleep(wait) => {}
+            _ = tick.tick() => worker.tick().await,
         }
     }
+    worker.stop_engine().await;
 }
 
 #[cfg(test)]

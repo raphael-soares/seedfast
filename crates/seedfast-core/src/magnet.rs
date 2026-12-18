@@ -28,6 +28,18 @@ pub fn info_hash_of_magnet(uri: &str) -> Option<String> {
     })
 }
 
+/// The link's `dn`, the name to show before the metadata arrives.
+#[must_use]
+pub fn display_name_of_magnet(uri: &str) -> Option<String> {
+    let query = uri.strip_prefix("magnet:?")?;
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == "dn")
+        .map(|(_, value)| percent_decode(&value.replace('+', " ")))
+        .filter(|name| !name.is_empty())
+}
+
 /// RFC 4648 base32 of exactly 20 bytes, case-insensitive.
 fn base32(text: &str) -> Option<Vec<u8>> {
     let mut bits: u64 = 0;
@@ -70,7 +82,7 @@ fn percent_decode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::info_hash_of_magnet;
+    use super::{display_name_of_magnet, info_hash_of_magnet};
 
     const BUNNY: &str = "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c";
 
@@ -105,6 +117,16 @@ mod tests {
     #[test]
     fn magnet_without_xt_is_none() {
         assert_eq!(info_hash_of_magnet("magnet:?dn=nothing"), None);
+    }
+
+    #[test]
+    fn display_name_decodes_plus_and_percent() {
+        let uri = "magnet:?xt=urn:btih:00&dn=Big+Buck%20Bunny%2B";
+        assert_eq!(
+            display_name_of_magnet(uri).as_deref(),
+            Some("Big Buck Bunny+")
+        );
+        assert_eq!(display_name_of_magnet("magnet:?xt=urn:btih:00"), None);
         assert_eq!(info_hash_of_magnet("magnet:?xt=urn:btih:nothex"), None);
         assert_eq!(info_hash_of_magnet("https://example.com/a.torrent"), None);
     }

@@ -1,30 +1,191 @@
 //! The screens. Each draws from a read-only [`ViewModel`] and returns the
 //! [`Action`]s the user took; the app applies them.
 
+pub mod add_sheet;
+pub mod delete;
+pub mod detail;
 pub mod format;
+pub mod list;
+pub mod log;
 pub mod menu;
+pub mod settings;
+pub mod sidebar;
+pub mod toolbar;
 pub mod widgets;
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use egui::{Align, Layout, Ui};
+use egui::Ui;
+use jiff::Timestamp;
+use seedfast_core::config::Config;
+use seedfast_core::engine::{AddSource, Inspected};
+use seedfast_core::import::ImportReport;
+use seedfast_core::model::{Filter, Torrent};
 
 use crate::backend::Op;
+use crate::gui_state::{Column, Sort};
 use crate::icons::Icon;
-use crate::snapshot::Snapshot;
+use crate::snapshot::{DetailData, Snapshot};
 use crate::theme;
 
-use widgets::{empty_state, inline_error};
+use widgets::empty_state;
 
-#[derive(Debug, Clone, Default)]
+/// The window's title.
+pub const TITLE: &str = "Torrents";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InspectState {
+    /// A magnet waits for its metadata from peers.
+    Fetching,
+    Ready(Arc<Inspected>),
+    Failed(String),
+}
+
+/// The add sheet while it is open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AddView {
+    /// `None` until a magnet is pasted or a file chosen.
+    pub source: Option<AddSource>,
+    /// What the sheet calls the torrent before its name is known: the
+    /// magnet's `dn` or the file's name.
+    pub label: String,
+    pub inspect: Option<InspectState>,
+    pub category: String,
+    /// A folder the user chose; `None` uses the category's folder.
+    pub save_path: Option<PathBuf>,
+}
+
+impl AddView {
+    #[must_use]
+    pub fn new(category: String) -> Self {
+        Self {
+            source: None,
+            label: String::new(),
+            inspect: None,
+            category,
+            save_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddAction {
+    Cancel,
+    /// The text in the magnet field, when the user commits it.
+    Magnet(String),
+    /// Opens the file chooser for a `.torrent`.
+    PickFile,
+    SetCategory(String),
+    PickSavePath,
+    /// Back to the category's folder.
+    ClearSavePath,
+    Confirm {
+        /// `None` downloads every file.
+        only_files: Option<Vec<usize>>,
+        stopped: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DetailTab {
+    #[default]
+    General,
+    Files,
+    Trackers,
+    Peers,
+}
+
+/// The detail pane while it shows one torrent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetailView {
+    pub hash: String,
+    pub tab: DetailTab,
+    /// `None` until the backend answers.
+    pub data: Option<Arc<DetailData>>,
+}
+
+/// What a folder chooser is for; the answer goes back with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderPurpose {
+    AddSavePath,
+    Move(Vec<String>),
+    DownloadDir,
+    CategoryFolder(String),
+    Import,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SettingsPane {
+    #[default]
+    General,
+    Connection,
+    Speed,
+    Seeding,
+    /// Radarr and Sonarr.
+    Api,
+    Notifications,
+    Import,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportView {
+    Running,
+    Done(Arc<ImportReport>),
+    Failed(String),
+}
+
+/// The settings window while it is open. Every change applies at once.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettingsView {
+    pub pane: SettingsPane,
+    /// The last import of this window.
+    pub import: Option<ImportView>,
+    /// The keyring holds a password for the API.
+    pub api_password_saved: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// One line of the log view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLine {
+    pub at: Timestamp,
+    pub level: LogLevel,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ViewModel {
     /// The engine's state; `None` until the first poll answers.
     pub snapshot: Option<Arc<Snapshot>>,
     /// Why the engine could not start.
     pub engine_failed: Option<String>,
-    /// The last call that failed, in words.
+    /// The last call that failed, or a warning, in words.
     pub error: Option<String>,
+    /// The configuration the engine runs with; `None` until it started.
+    pub config: Option<Config>,
     pub sidebar_width: f32,
+    pub filter: Filter,
+    /// The search field's text; matches names, case-insensitive.
+    pub search: String,
+    pub selection: BTreeSet<String>,
+    /// The visible columns, in order.
+    pub columns: Vec<Column>,
+    pub sort: Sort,
+    pub add: Option<AddView>,
+    /// The torrents the delete question is about.
+    pub deleting: Option<Vec<String>>,
+    pub detail: Option<DetailView>,
+    pub settings: Option<SettingsView>,
+    /// The log, while its view shows.
+    pub log: Option<Arc<[LogLine]>>,
 }
 
 impl ViewModel {
@@ -35,55 +196,121 @@ impl ViewModel {
             all_stopped: self.snapshot.as_deref().is_some_and(Snapshot::all_stopped),
         }
     }
+
+    /// The torrents the list shows: the sidebar's filter and the search,
+    /// in the chosen order.
+    #[must_use]
+    pub fn visible(&self) -> Vec<&Torrent> {
+        let Some(snapshot) = &self.snapshot else {
+            return Vec::new();
+        };
+        let needle = self.search.trim().to_lowercase();
+        let mut rows: Vec<&Torrent> = snapshot
+            .torrents
+            .iter()
+            .filter(|t| self.filter.matches(t))
+            .filter(|t| needle.is_empty() || t.name.to_lowercase().contains(&needle))
+            .collect();
+        list::sort(&mut rows, self.sort);
+        rows
+    }
+
+    #[must_use]
+    pub fn torrent(&self, hash: &str) -> Option<&Torrent> {
+        self.snapshot
+            .as_ref()?
+            .torrents
+            .iter()
+            .find(|t| t.hash == hash)
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Op(Op),
     HideWindow,
     Quit,
+    ResizeSidebar(f32),
+    SelectFilter(Filter),
+    Search(String),
+    SetSelection(BTreeSet<String>),
+    /// The same column again flips the direction.
+    SortBy(Column),
+    SetColumns(Vec<Column>),
+    OpenAdd,
+    Add(AddAction),
+    /// Asks whether to delete the files too.
+    AskDelete(Vec<String>),
+    CancelDelete,
+    ConfirmDelete {
+        with_files: bool,
+    },
+    /// Opens a folder chooser; the answer comes back with the purpose.
+    PickFolder(FolderPurpose),
+    /// Opens a folder in the file manager.
+    OpenFolder(PathBuf),
+    ShowDetail(String),
+    SelectDetailTab(DetailTab),
+    CloseDetail,
+    SetAltLimits(bool),
+    ToggleLog,
+    DismissError,
+    OpenSettings,
+    CloseSettings,
+    SelectSettingsPane(SettingsPane),
+    /// Applies and saves the whole configuration.
+    SaveConfig(Box<Config>),
+    /// Empty removes the password.
+    SetApiPassword(String),
+    /// Creates the category or changes its folder.
+    SaveCategory {
+        name: String,
+        folder: Option<PathBuf>,
+    },
+    RemoveCategory(String),
 }
 
 /// The whole window.
 #[must_use]
 pub fn root(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
     let palette = theme::palette(ui.ctx());
-    let mut actions = Vec::new();
-    egui::Panel::top("main-bar")
-        .show_separator_line(false)
-        .frame(
-            egui::Frame::new()
-                .fill(palette.window)
-                .inner_margin(egui::Margin::symmetric(12, 10)),
-        )
-        .show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                actions.extend(menu::app_menu(ui, vm.menu()));
-            });
-        });
+    let mut actions = toolbar::show(ui, vm);
+    if vm.engine_failed.is_none() && vm.snapshot.is_some() {
+        actions.extend(sidebar::show(ui, vm));
+    }
+    if let Some(lines) = &vm.log {
+        actions.extend(log::show(ui, lines));
+    }
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(palette.window))
         .show(ui, |ui| match (&vm.snapshot, &vm.engine_failed) {
             (_, Some(reason)) => {
-                empty_state(
+                if empty_state(
                     ui,
                     Icon::CloudOff,
                     "The torrent engine could not start",
                     Some(reason),
-                    None,
-                );
+                    Some("Open Settings"),
+                ) {
+                    actions.push(Action::OpenSettings);
+                }
             }
             (None, None) => {
                 empty_state(ui, Icon::Plug, "Starting…", None, None);
             }
-            (Some(snapshot), None) => {
-                let count = snapshot.torrents.len();
-                let title = format!("{count} torrents");
-                empty_state(ui, Icon::Inbox, &title, None, None);
-                if let Some(error) = &vm.error {
-                    ui.vertical_centered(|ui| inline_error(ui, error));
-                }
-            }
+            (Some(_), None) => match &vm.detail {
+                Some(detail) => actions.extend(detail::show(ui, vm, detail)),
+                None => actions.extend(list::show(ui, vm)),
+            },
         });
+    if let Some(settings) = &vm.settings {
+        actions.extend(settings::show(ui, vm, settings));
+    }
+    if let Some(add) = &vm.add {
+        actions.extend(add_sheet::show(ui, vm, add));
+    }
+    if let Some(hashes) = &vm.deleting {
+        actions.extend(delete::show(ui, vm, hashes));
+    }
     actions
 }

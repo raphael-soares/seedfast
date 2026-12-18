@@ -39,11 +39,95 @@ impl From<WindowRecord> for Geometry {
     }
 }
 
+/// One column of the torrent list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Column {
+    Name,
+    Size,
+    Progress,
+    Status,
+    Seeds,
+    Peers,
+    DownSpeed,
+    UpSpeed,
+    Eta,
+    Ratio,
+    Category,
+    Tags,
+    Added,
+    Completed,
+    SavePath,
+    Downloaded,
+    Uploaded,
+    SeedingTime,
+    Trackers,
+}
+
+impl Column {
+    pub const ALL: [Self; 19] = [
+        Self::Name,
+        Self::Size,
+        Self::Progress,
+        Self::Status,
+        Self::Seeds,
+        Self::Peers,
+        Self::DownSpeed,
+        Self::UpSpeed,
+        Self::Eta,
+        Self::Ratio,
+        Self::Category,
+        Self::Tags,
+        Self::Added,
+        Self::Completed,
+        Self::SavePath,
+        Self::Downloaded,
+        Self::Uploaded,
+        Self::SeedingTime,
+        Self::Trackers,
+    ];
+
+    /// The columns a first run shows, in order.
+    pub const DEFAULT: [Self; 10] = [
+        Self::Name,
+        Self::Size,
+        Self::Progress,
+        Self::Status,
+        Self::Seeds,
+        Self::Peers,
+        Self::DownSpeed,
+        Self::UpSpeed,
+        Self::Eta,
+        Self::Ratio,
+    ];
+}
+
+/// The list's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sort {
+    pub column: Column,
+    pub descending: bool,
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        Self {
+            column: Column::Added,
+            descending: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GuiState {
     pub sidebar_width: f32,
     pub window: WindowRecord,
+    /// The visible columns, in order.
+    pub columns: Vec<Column>,
+    pub sort: Sort,
+    /// The category the add sheet picked last.
+    pub last_category: String,
 }
 
 impl Default for GuiState {
@@ -51,6 +135,9 @@ impl Default for GuiState {
         Self {
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             window: WindowRecord::default(),
+            columns: Column::DEFAULT.to_vec(),
+            sort: Sort::default(),
+            last_category: String::new(),
         }
     }
 }
@@ -78,6 +165,9 @@ impl GuiState {
                 state.sidebar_width = state
                     .sidebar_width
                     .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+                if !state.columns.contains(&Column::Name) {
+                    state.columns.insert(0, Column::Name);
+                }
                 state
             }
             Err(err) => {
@@ -121,6 +211,12 @@ mod tests {
                 position: Some([10.0, 20.0]),
                 maximized: true,
             },
+            columns: vec![Column::Ratio, Column::Name],
+            sort: Sort {
+                column: Column::Size,
+                descending: false,
+            },
+            last_category: "Books/Mangas".into(),
         };
         std::fs::write(&path, saved.to_json().unwrap()).unwrap();
 

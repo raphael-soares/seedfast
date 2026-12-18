@@ -1,0 +1,29 @@
+[package]
+name = "seedfast-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+jiff.workspace = true
+log.workspace = true
+seedfast-core = { path = "../seedfast-core" }
+serde_json.workspace = true
+serde_urlencoded.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "sync"] }
+
+[dev-dependencies]
+librqbit.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true

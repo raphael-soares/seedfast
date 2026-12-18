@@ -6,6 +6,8 @@ pub mod backend;
 pub mod gui_state;
 pub mod icons;
 pub mod instance;
+pub mod notify;
 pub mod snapshot;
 pub mod theme;
+pub mod tray;
 pub mod ui;
