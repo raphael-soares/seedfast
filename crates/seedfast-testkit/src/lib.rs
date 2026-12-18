@@ -25,6 +25,20 @@ pub fn fixture(name: &str) -> String {
     String::new()
 }
 
+/// The raw bytes of a fixture file, by full name (`sample.torrent`).
+#[must_use]
+pub fn fixture_bytes(file: &str) -> Vec<u8> {
+    std::fs::read(format!("{FIXTURES}/{file}")).unwrap_or_default()
+}
+
+/// One part of a `multipart/form-data` body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub name: String,
+    pub filename: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
 /// One request the fake received.
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -46,10 +60,18 @@ impl Request {
             .map(|(_, value)| value.as_str())
     }
 
-    /// The value of `key` in the query string or the url-encoded form body.
+    /// The value of `key` in the query string, the url-encoded form body or
+    /// a text part of a multipart body.
     #[must_use]
     pub fn param(&self, key: &str) -> Option<String> {
-        let form = String::from_utf8_lossy(&self.body);
+        if let Some(part) = self.part(key) {
+            return Some(String::from_utf8_lossy(&part.bytes).into_owned());
+        }
+        let form = if self.boundary().is_some() {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&self.body).into_owned()
+        };
         self.query
             .split('&')
             .chain(form.split('&'))
@@ -57,6 +79,76 @@ impl Request {
             .find(|(name, _)| *name == key)
             .map(|(_, value)| decode(value))
     }
+
+    fn boundary(&self) -> Option<String> {
+        let content_type = self.header("Content-Type")?;
+        if !content_type.starts_with("multipart/form-data") {
+            return None;
+        }
+        content_type
+            .split(';')
+            .filter_map(|p| p.trim().strip_prefix("boundary="))
+            .map(|b| b.trim_matches('"').to_owned())
+            .next()
+    }
+
+    /// The parts of a multipart body, in order.
+    #[must_use]
+    pub fn parts(&self) -> Vec<Part> {
+        let Some(boundary) = self.boundary() else {
+            return Vec::new();
+        };
+        let delimiter = format!("--{boundary}");
+        let mut parts = Vec::new();
+        for chunk in split_bytes(&self.body, delimiter.as_bytes())
+            .into_iter()
+            .skip(1)
+        {
+            if chunk.starts_with(b"--") {
+                break;
+            }
+            let chunk = chunk.strip_prefix(b"\r\n").unwrap_or(chunk);
+            let Some(end) = find(chunk, b"\r\n\r\n") else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&chunk[..end]);
+            let body = &chunk[end + 4..];
+            let bytes = body.strip_suffix(b"\r\n").unwrap_or(body);
+            let field = |key: &str| {
+                let prefix = format!("{key}=\"");
+                head.split(';')
+                    .find_map(|p| p.trim().strip_prefix(&prefix))
+                    .and_then(|v| v.split('"').next())
+                    .map(ToOwned::to_owned)
+            };
+            parts.push(Part {
+                name: field("name").unwrap_or_default(),
+                filename: field("filename"),
+                bytes: bytes.to_vec(),
+            });
+        }
+        parts
+    }
+
+    #[must_use]
+    pub fn part(&self, name: &str) -> Option<Part> {
+        self.parts().into_iter().find(|part| part.name == name)
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn split_bytes<'a>(haystack: &'a [u8], needle: &[u8]) -> Vec<&'a [u8]> {
+    let mut out = Vec::new();
+    let mut rest = haystack;
+    while let Some(at) = find(rest, needle) {
+        out.push(&rest[..at]);
+        rest = &rest[at + needle.len()..];
+    }
+    out.push(rest);
+    out
 }
 
 fn decode(value: &str) -> String {

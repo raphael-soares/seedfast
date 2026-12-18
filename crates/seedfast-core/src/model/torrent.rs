@@ -1,8 +1,7 @@
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
-/// qBittorrent's "no estimate" ETA (100 days).
-const ETA_INFINITE: u64 = 8_640_000;
+use crate::json::Fields;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum State {
@@ -166,21 +165,9 @@ pub struct Torrent {
 
 impl Torrent {
     pub(crate) fn from_map(hash: &str, map: &Map<String, Value>, trackers: Vec<String>) -> Self {
-        let text = |key: &str| {
-            map.get(key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let count = |key: &str| map.get(key).and_then(Value::as_u64).unwrap_or_default();
-        let real = |key: &str| map.get(key).and_then(Value::as_f64).unwrap_or_default();
-        let time = |key: &str| {
-            map.get(key)
-                .and_then(Value::as_i64)
-                .filter(|secs| *secs > 0)
-                .and_then(|secs| Timestamp::from_second(secs).ok())
-        };
-        let tags = text("tags")
+        let f = Fields(map);
+        let tags = f
+            .text("tags")
             .split(',')
             .map(str::trim)
             .filter(|tag| !tag.is_empty())
@@ -188,32 +175,26 @@ impl Torrent {
             .collect();
         Self {
             hash: hash.to_owned(),
-            name: text("name"),
-            size: count("size"),
-            progress: real("progress"),
-            state: State::parse(&text("state")),
-            dlspeed: count("dlspeed"),
-            upspeed: count("upspeed"),
-            eta: map
-                .get("eta")
-                .and_then(Value::as_u64)
-                .filter(|eta| *eta < ETA_INFINITE),
-            ratio: real("ratio"),
-            num_seeds: count("num_seeds"),
-            num_leechs: count("num_leechs"),
-            availability: map
-                .get("availability")
-                .and_then(Value::as_f64)
-                .filter(|a| *a >= 0.0),
-            category: text("category"),
+            name: f.text("name"),
+            size: f.count("size"),
+            progress: f.real("progress"),
+            state: State::parse(&f.text("state")),
+            dlspeed: f.count("dlspeed"),
+            upspeed: f.count("upspeed"),
+            eta: f.eta("eta"),
+            ratio: f.real("ratio"),
+            num_seeds: f.count("num_seeds"),
+            num_leechs: f.count("num_leechs"),
+            availability: f.known_real("availability"),
+            category: f.text("category"),
             tags,
-            added_on: time("added_on"),
-            completion_on: time("completion_on"),
-            save_path: text("save_path"),
-            downloaded: count("downloaded"),
-            completed: count("completed"),
-            magnet_uri: text("magnet_uri"),
-            tracker: text("tracker"),
+            added_on: f.time("added_on"),
+            completion_on: f.time("completion_on"),
+            save_path: f.text("save_path"),
+            downloaded: f.count("downloaded"),
+            completed: f.count("completed"),
+            magnet_uri: f.text("magnet_uri"),
+            tracker: f.text("tracker"),
             trackers,
             has_metadata: map
                 .get("has_metadata")
@@ -242,30 +223,23 @@ impl Torrent {
 pub struct ServerState {
     pub dl_info_speed: u64,
     pub up_info_speed: u64,
+    /// `None` when unlimited.
+    pub dl_rate_limit: Option<u64>,
+    pub up_rate_limit: Option<u64>,
     pub use_alt_speed_limits: bool,
     pub connection_status: String,
 }
 
 impl ServerState {
     pub(crate) fn from_map(map: &Map<String, Value>) -> Self {
+        let f = Fields(map);
         Self {
-            dl_info_speed: map
-                .get("dl_info_speed")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
-            up_info_speed: map
-                .get("up_info_speed")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
-            use_alt_speed_limits: map
-                .get("use_alt_speed_limits")
-                .and_then(Value::as_bool)
-                .unwrap_or_default(),
-            connection_status: map
-                .get("connection_status")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
+            dl_info_speed: f.count("dl_info_speed"),
+            up_info_speed: f.count("up_info_speed"),
+            dl_rate_limit: f.limit("dl_rate_limit"),
+            up_rate_limit: f.limit("up_rate_limit"),
+            use_alt_speed_limits: f.flag("use_alt_speed_limits"),
+            connection_status: f.text("connection_status"),
         }
     }
 }

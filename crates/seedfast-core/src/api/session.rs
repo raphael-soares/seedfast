@@ -35,6 +35,10 @@ impl std::fmt::Debug for Session {
 enum Payload<'a> {
     None,
     Form(&'a [(&'a str, &'a str)]),
+    Multipart {
+        content_type: &'a str,
+        body: &'a [u8],
+    },
 }
 
 impl Session {
@@ -86,6 +90,17 @@ impl Session {
         self.call(path, &[], &Payload::Form(form))
     }
 
+    /// # Errors
+    /// See [`ApiError`].
+    pub fn post_multipart(
+        &self,
+        path: &str,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<String, ApiError> {
+        self.call(path, &[], &Payload::Multipart { content_type, body })
+    }
+
     /// A 403 means the cookie expired (or the engine restarted): sign in again
     /// once and repeat the call once.
     fn call(
@@ -132,6 +147,10 @@ impl Session {
             Payload::Form(form) => self
                 .headers(self.agent.post(&url), cookie.as_deref())
                 .send_form(form.iter().copied()),
+            Payload::Multipart { content_type, body } => self
+                .headers(self.agent.post(&url), cookie.as_deref())
+                .header("Content-Type", *content_type)
+                .send(*body),
         };
         let mut response = response.map_err(|err| ApiError::Unreachable(err.to_string()))?;
         let status = response.status().as_u16();

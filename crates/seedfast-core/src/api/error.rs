@@ -15,3 +15,12 @@ pub enum ApiError {
     #[error("qBittorrent sent an answer seedfast can't read: {0}")]
     Decode(String),
 }
+
+impl ApiError {
+    /// The engine refused because nothing new would be added: the torrent is
+    /// already in the list, or the link is not one it can read.
+    #[must_use]
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Self::Http { status: 409, .. })
+    }
+}

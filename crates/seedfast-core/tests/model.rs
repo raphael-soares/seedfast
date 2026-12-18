@@ -3,7 +3,7 @@
 use seedfast_core::model::{Filter, Model, State, StateFilter, Torrent};
 use serde_json::{Value, json};
 
-const SAMPLE: &str = "7dcb16c5c84ea4328fda7a5bdf9c624b473a124e";
+const SAMPLE: &str = "dbfd0073529943ee4eb1d0e34f0645cec53be4bb";
 const BUNNY: &str = "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c";
 
 fn fixture(name: &str) -> Value {
