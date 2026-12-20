@@ -5,10 +5,11 @@ librqbit persists its torrent list and the progress it needs to resume, and noth
 
 ## Decision
 - One JSON file, `$XDG_DATA_HOME/seedfast/store.json`, beside librqbit's own folder `$XDG_DATA_HOME/seedfast/engine/`. It is read by `Store::load` and written by `Store::save` in `seedfast-core::store`.
-- It holds three maps:
+- It holds three maps and the set of known tags:
   - `categories`: by path (`Games/Switch` beside `Games`), each with an optional folder. A category without one uses its nearest ancestor's, then the download folder.
   - `entries`: by lowercase hex info-hash (librqbit's numeric ids change on a re-add). Each has the category, tags, `added_on`, `completed_on`, `seeding_seconds`, `uploaded_base`, `downloaded_base` and `moved_by_hand` (set by **Move Data**). The bases hold the totals from before the engine's current counters started; the engine's counters add to them, and the counters are folded into the bases before a stop, a move, a recheck or an exit.
   - `pending`: magnets still waiting for their metadata.
+  - `tags`: the tags created on their own, so one shows before any torrent has it. Each entry also has `last_activity`, the last second it sent or received data.
 - Every write goes through `fastframe_file::write`, which writes a temporary file beside the target, flushes it and renames it over the target, so a reader sees the old file or the new one. The store is saved after each change and again before the session stops on Quit.
 - A missing file is an empty store. A file that cannot be parsed is an error (`StoreError::Damaged`) and the engine refuses to start, so a damaged store is never replaced by an empty one on the next save.
 - Recovery reconciles the two sides at start (`adopt_unknown`):

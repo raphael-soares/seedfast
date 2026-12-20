@@ -14,6 +14,8 @@ pub struct Store {
     /// By path, `Games/Switch` beside `Games`.
     pub categories: BTreeMap<String, Category>,
     pub entries: BTreeMap<String, Entry>,
+    /// Tags that exist on their own, whether or not a torrent has them.
+    pub tags: BTreeSet<String>,
     pub pending: BTreeMap<String, Pending>,
     /// Torrents taken out of the engine for a move or a recheck, until they
     /// are back in. A crash in between leaves the record to re-add from.

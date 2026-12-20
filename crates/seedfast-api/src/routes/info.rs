@@ -4,7 +4,7 @@ use std::path::Path;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
-use seedfast_core::model::{self, State as Phase, StateFilter, Torrent};
+use seedfast_core::model::{State as Phase, StateFilter, Torrent};
 use serde_json::{Map, Value, json};
 
 use super::{Params, json, text};
@@ -239,8 +239,25 @@ pub(crate) async fn files(State(app): State<AppState>, params: Params) -> Respon
     json(&Value::Array(rows))
 }
 
+pub(crate) async fn transfer(State(app): State<AppState>) -> Response {
+    let transfer = app.engine().transfer();
+    let status = if transfer.connected {
+        "connected"
+    } else {
+        "disconnected"
+    };
+    json(&json!({
+        "connection_status": status,
+        "dl_info_speed": transfer.dl_speed,
+        "up_info_speed": transfer.up_speed,
+        "dl_info_data": transfer.dl_data,
+        "up_info_data": transfer.up_data,
+        "dht_nodes": transfer.dht_nodes,
+    }))
+}
+
 pub(crate) async fn tags(State(app): State<AppState>) -> Response {
-    json(&json!(model::tags(&app.engine().snapshot().torrents)))
+    json(&json!(app.engine().snapshot().tags))
 }
 
 #[cfg(test)]

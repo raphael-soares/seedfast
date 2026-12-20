@@ -207,6 +207,20 @@ impl Torrent {
     }
 }
 
+/// What the session moved since it started, and whether it reaches anyone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Transfer {
+    /// DHT is off, or its table holds at least one node.
+    pub connected: bool,
+    /// Bytes per second.
+    pub dl_speed: u64,
+    pub up_speed: u64,
+    /// Bytes since the engine started.
+    pub dl_data: u64,
+    pub up_data: u64,
+    pub dht_nodes: u64,
+}
+
 /// The whole engine at a glance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerState {

@@ -508,6 +508,7 @@ impl Worker {
             folders.iter().map(|(name, _)| name.as_str()),
             current.server,
         );
+        snapshot.tags = current.tags;
         snapshot.category_folders = folders;
         snapshot.default_dir = engine.default_dir().to_path_buf();
         self.emitter.send(Event::Snapshot(Arc::new(snapshot)));

@@ -30,7 +30,7 @@ use tokio::task::AbortHandle;
 pub use add::{AddRequest, AddSource, Inspected};
 
 use crate::config::{Adding, Config, Limits};
-use crate::model::{self, ServerState, State, Torrent};
+use crate::model::{self, ServerState, State, Torrent, Transfer};
 use crate::paths::Paths;
 use crate::store::{Entry, Pending, Store, StoreError};
 
@@ -64,6 +64,8 @@ impl EngineError {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub torrents: Vec<Torrent>,
+    /// Created tags and the tags on torrents, sorted.
+    pub tags: Vec<String>,
     pub server: ServerState,
 }
 
@@ -392,12 +394,21 @@ impl Engine {
                 .filter(|(hash, _)| !held.contains(*hash))
                 .map(|(hash, pending)| self.pending_torrent(hash, pending, &store)),
         );
+        let tags: Vec<String> = store
+            .tags
+            .iter()
+            .cloned()
+            .chain(model::tags(&torrents))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         drop(store);
         let stats = self.inner.session.stats_snapshot();
         let limits = *lock(&self.inner.limits);
         let (dl_rate_limit, up_rate_limit) = limits.current();
         Snapshot {
             torrents,
+            tags,
             server: ServerState {
                 dl_info_speed: bytes_per_second(stats.download_speed.mbps),
                 up_info_speed: bytes_per_second(stats.upload_speed.mbps),
@@ -666,6 +677,48 @@ impl Engine {
         tags: &BTreeSet<String>,
     ) -> Result<(), EngineError> {
         self.edit(hashes, |_, have| have.retain(|tag| !tags.contains(tag)))
+    }
+
+    /// # Errors
+    /// The store cannot be saved.
+    pub fn create_tags(&self, tags: &BTreeSet<String>) -> Result<(), EngineError> {
+        self.store().tags.extend(tags.iter().cloned());
+        self.save()
+    }
+
+    /// Forgets the tags and takes them off every torrent.
+    ///
+    /// # Errors
+    /// The store cannot be saved.
+    pub fn delete_tags(&self, tags: &BTreeSet<String>) -> Result<(), EngineError> {
+        {
+            let mut store = self.store();
+            store.tags.retain(|tag| !tags.contains(tag));
+            for entry in store.entries.values_mut() {
+                entry.tags.retain(|tag| !tags.contains(tag));
+            }
+            for pending in store.pending.values_mut() {
+                pending.tags.retain(|tag| !tags.contains(tag));
+            }
+        }
+        self.save()
+    }
+
+    #[must_use]
+    pub fn transfer(&self) -> Transfer {
+        let stats = self.inner.session.stats_snapshot();
+        let dht = self.inner.session.get_dht().map(|dht| {
+            let stats = dht.stats();
+            stats.routing_table_size + stats.routing_table_size_v6
+        });
+        Transfer {
+            connected: dht.is_none_or(|nodes| nodes > 0),
+            dl_speed: bytes_per_second(stats.download_speed.mbps),
+            up_speed: bytes_per_second(stats.upload_speed.mbps),
+            dl_data: stats.counters.fetched_bytes,
+            up_data: stats.counters.uploaded_bytes,
+            dht_nodes: dht.unwrap_or(0) as u64,
+        }
     }
 
     fn edit(
