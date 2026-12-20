@@ -3,6 +3,7 @@
 //! API; clones are handles to the same engine.
 
 mod add;
+mod adding;
 mod categories;
 mod relocate;
 pub mod state;
@@ -28,7 +29,7 @@ use tokio::task::AbortHandle;
 
 pub use add::{AddRequest, AddSource, Inspected};
 
-use crate::config::{Config, Limits};
+use crate::config::{Adding, Config, Limits};
 use crate::model::{self, ServerState, State, Torrent};
 use crate::paths::Paths;
 use crate::store::{Entry, Pending, Store, StoreError};
@@ -102,6 +103,13 @@ struct Inner {
     default_dir: PathBuf,
     limits: Mutex<Limits>,
     fetches: Mutex<HashMap<String, AbortHandle>>,
+    adding: Mutex<Adding>,
+    /// The last good tracker list.
+    trackers: Mutex<Vec<String>>,
+    tracker_file: PathBuf,
+    refresh: Mutex<Option<AbortHandle>>,
+    /// `set_adding` is called from outside the runtime.
+    runtime: tokio::runtime::Handle,
 }
 
 impl std::fmt::Debug for Engine {
@@ -229,6 +237,7 @@ impl Engine {
         std::fs::create_dir_all(&engine_dir)
             .map_err(|err| EngineError::Start(format!("{}: {err}", engine_dir.display())))?;
         let default_dir = config.download_dir(paths);
+        let tracker_file = paths.tracker_list_file();
         let (down, up) = config.limits.current();
         let options = SessionOptions {
             dht: config.engine.dht.then(|| DhtSessionConfig {
@@ -267,8 +276,14 @@ impl Engine {
                 default_dir,
                 limits: Mutex::new(config.limits),
                 fetches: Mutex::new(HashMap::new()),
+                adding: Mutex::new(config.adding.clone()),
+                trackers: Mutex::new(adding::cached(&tracker_file)),
+                tracker_file,
+                refresh: Mutex::new(None),
+                runtime: tokio::runtime::Handle::current(),
             }),
         };
+        engine.start_refresh();
         engine.recover().await;
         engine.adopt_unknown(Timestamp::now())?;
         let pending: Vec<String> = engine.store().pending.keys().cloned().collect();
@@ -285,6 +300,9 @@ impl Engine {
     pub async fn stop(self) -> Result<(), EngineError> {
         for (_, fetch) in lock(&self.inner.fetches).drain() {
             fetch.abort();
+        }
+        if let Some(refresh) = lock(&self.inner.refresh).take() {
+            refresh.abort();
         }
         let handles = self.handles();
         for handle in &handles {
@@ -412,13 +430,7 @@ impl Engine {
             up_bps: upspeed,
         });
         let name = handle.name().unwrap_or_else(|| hash.clone());
-        let mut tracker_urls: Vec<String> = handle
-            .shared()
-            .trackers
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        tracker_urls.sort();
+        let tracker_urls = tracker_urls(handle);
         let mut trackers: Vec<String> = tracker_urls
             .iter()
             .map(|url| model::host(url).to_owned())
@@ -783,14 +795,7 @@ impl Engine {
         let Ok(handle) = self.handle(hash) else {
             return Vec::new();
         };
-        let mut urls: Vec<String> = handle
-            .shared()
-            .trackers
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        urls.sort();
-        urls
+        tracker_urls(&handle)
     }
 
     /// Categories the store knows, by path.
@@ -813,6 +818,18 @@ impl Engine {
 struct Leftovers {
     already_gone: usize,
     left_behind: usize,
+}
+
+/// Every tracker the torrent announces to, sorted.
+fn tracker_urls(handle: &ManagedTorrent) -> Vec<String> {
+    let mut urls: Vec<String> = handle
+        .shared()
+        .trackers
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    urls.sort();
+    urls
 }
 
 /// Every file of the torrent on disk, padding files left out.

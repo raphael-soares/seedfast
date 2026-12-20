@@ -94,6 +94,12 @@ impl Paths {
         self.state_home.join(APP_DIR)
     }
 
+    /// The last tracker list a fetch brought.
+    #[must_use]
+    pub fn tracker_list_file(&self) -> PathBuf {
+        self.state_dir().join("trackers.txt")
+    }
+
     /// The engine's persistence and seedfast's store.
     #[must_use]
     pub fn data_dir(&self) -> PathBuf {

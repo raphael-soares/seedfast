@@ -10,7 +10,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ListOnlyResponse};
 
-use super::{Engine, EngineError, FileEntry, folder_name, lock};
+use super::{Engine, EngineError, FileEntry, adding, folder_name, lock};
 use crate::magnet::info_hash_of_magnet;
 use crate::store::Pending;
 use crate::torrent_file::info_hash_of_file;
@@ -57,6 +57,8 @@ pub struct AddRequest {
     pub stopped: bool,
     /// Peers to try besides the trackers and the DHT.
     pub peers: Vec<SocketAddr>,
+    /// Import: no skip patterns, no extra trackers, no copy.
+    pub as_is: bool,
 }
 
 impl AddRequest {
@@ -70,6 +72,7 @@ impl AddRequest {
             only_files: None,
             stopped: false,
             peers: Vec::new(),
+            as_is: false,
         }
     }
 }
@@ -117,6 +120,28 @@ pub(super) struct Placing {
     pub(super) only_files: Option<Vec<usize>>,
     pub(super) stopped: bool,
     pub(super) added_on: Timestamp,
+    /// Besides the torrent's own.
+    pub(super) trackers: Vec<String>,
+    /// The `[adding]` settings do not apply.
+    pub(super) as_is: bool,
+}
+
+/// The files left once `patterns` took theirs; `None` when they took none.
+fn unskipped(patterns: &[String], list: &ListOnlyResponse) -> Option<Vec<usize>> {
+    let mut any = false;
+    let kept = list
+        .info
+        .iter_file_details()
+        .enumerate()
+        .filter(|(_, file)| !file.attrs().padding)
+        .filter(|(_, file)| {
+            let skip = adding::skipped(patterns, &file.filename.to_pathbuf());
+            any |= skip;
+            !skip
+        })
+        .map(|(index, _)| index)
+        .collect();
+    any.then_some(kept)
 }
 
 impl Engine {
@@ -146,14 +171,20 @@ impl Engine {
 
     /// Reads the torrent's name and files. A magnet asks peers for its
     /// metadata first, which can take long or never end: run it where it can
-    /// be cancelled.
+    /// be cancelled. Files the skip patterns match come back not wanted.
     ///
     /// # Errors
     /// Not a torrent, or the metadata could not be fetched.
     pub async fn inspect(&self, source: AddSource) -> Result<Inspected, EngineError> {
-        self.list_only(&source, &[])
-            .await
-            .map(|list| inspected(&list))
+        let list = self.list_only(&source, &[]).await?;
+        let patterns = lock(&self.inner.adding).skip_patterns.clone();
+        let mut inspected = inspected(&list);
+        for file in &mut inspected.files {
+            if adding::skipped(&patterns, &file.path) {
+                file.wanted = false;
+            }
+        }
+        Ok(inspected)
     }
 
     /// Adds a torrent and returns its hash. A magnet returns at once and is
@@ -181,6 +212,7 @@ impl Engine {
                         only_files: request.only_files,
                         stopped: request.stopped,
                         added_on: now,
+                        as_is: request.as_is,
                     },
                 );
                 self.save()?;
@@ -195,6 +227,8 @@ impl Engine {
                     only_files: request.only_files,
                     stopped: request.stopped,
                     added_on: now,
+                    trackers: Vec::new(),
+                    as_is: request.as_is,
                 };
                 self.add_bytes(&hash, bytes, placing, &request.peers)
                     .await?;
@@ -203,30 +237,54 @@ impl Engine {
         }
     }
 
+    /// Adds a `.torrent` the way the `[adding]` settings say, unless the
+    /// placing is as-is.
     async fn add_bytes(
         &self,
         hash: &str,
         bytes: Vec<u8>,
-        placing: Placing,
+        mut placing: Placing,
         peers: &[SocketAddr],
     ) -> Result<(), EngineError> {
         let source = AddSource::Bytes(bytes);
         let list = self.list_only(&source, &[]).await?;
+        let name = list.info.name().map(std::borrow::Cow::into_owned);
+        let mut copy_dir = None;
+        if !placing.as_is {
+            let adding = lock(&self.inner.adding).clone();
+            if placing.only_files.is_none() {
+                placing.only_files = unskipped(&adding.skip_patterns, &list);
+            }
+            if !list.info.info().private {
+                placing.trackers = self.extra_trackers();
+            }
+            copy_dir = Some(adding.torrent_copy_dir).filter(|dir| !dir.as_os_str().is_empty());
+        }
         let save_path = placing.save_path.clone().unwrap_or_else(|| {
             self.store()
                 .folder_for(&placing.category, &self.inner.default_dir)
         });
         let output = if list.info.info().length.is_none() {
-            let name = list
-                .info
-                .name()
-                .map(std::borrow::Cow::into_owned)
-                .unwrap_or_default();
-            save_path.join(folder_name(&name)?)
+            save_path.join(folder_name(name.as_deref().unwrap_or_default())?)
         } else {
             save_path
         };
-        self.add_at(hash, &source, output, placing, peers).await
+        self.add_at(hash, &source, output, placing, peers).await?;
+        if let (Some(dir), AddSource::Bytes(bytes)) = (copy_dir, source) {
+            let name = name.unwrap_or_else(|| hash.to_owned());
+            let hash = hash.to_owned();
+            let written = tokio::task::spawn_blocking(move || {
+                adding::write_copy(&dir, &name, &hash, &bytes)
+                    .map_err(|err| format!("{}: {err}", dir.display()))
+            })
+            .await;
+            match written {
+                Ok(Ok(())) => {}
+                Ok(Err(why)) => log::warn!("The torrent file was not copied: {why}"),
+                Err(err) => log::warn!("The torrent file was not copied: {err}"),
+            }
+        }
+        Ok(())
     }
 
     /// Adds `source` with its files in `output` (librqbit's output folder)
@@ -244,6 +302,7 @@ impl Engine {
             only_files: placing.only_files,
             overwrite: true,
             output_folder: Some(output.to_string_lossy().into_owned()),
+            trackers: (!placing.trackers.is_empty()).then_some(placing.trackers),
             initial_peers: (!peers.is_empty()).then(|| peers.to_vec()),
             ..AddTorrentOptions::default()
         };
@@ -296,6 +355,8 @@ impl Engine {
                         only_files: pending.only_files,
                         stopped: pending.stopped,
                         added_on: pending.added_on,
+                        trackers: Vec::new(),
+                        as_is: pending.as_is,
                     };
                     match self
                         .add_bytes(hash, list.torrent_bytes.to_vec(), placing, &seen)

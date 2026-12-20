@@ -61,6 +61,8 @@ pub struct Pending {
     /// Added stopped once the metadata arrives.
     pub stopped: bool,
     pub added_on: Timestamp,
+    /// The `[adding]` settings do not apply (an import).
+    pub as_is: bool,
 }
 
 /// What re-adds a torrent that left the engine mid-move.
@@ -76,6 +78,8 @@ pub struct Recovery {
     pub only_files: Option<Vec<usize>>,
     pub stopped: bool,
     pub added_on: Timestamp,
+    /// Every tracker it had, the ones its `.torrent` does not name included.
+    pub trackers: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]

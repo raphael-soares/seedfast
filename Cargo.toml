@@ -25,6 +25,7 @@ librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] 
 jiff = { version = "0.2", features = ["serde"] }
 log = "0.4"
 oo7 = "=0.7.0-beta"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 resvg = { version = "0.45", default-features = false }
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

@@ -5406,6 +5406,7 @@ dependencies = [
  "librqbit",
  "log",
  "oo7",
+ "reqwest",
  "rustls",
  "serde",
  "serde_ignored",
