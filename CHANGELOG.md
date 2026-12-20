@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/raphael-soares/seedfast/compare/v0.1.0...v0.2.0) (2026-12-20)
+
+
+### Features
+
+* match the qBittorrent setup with add-time options, shell settings and the Noctalia palette ([#5](https://github.com/raphael-soares/seedfast/issues/5)) ([ae54770](https://github.com/raphael-soares/seedfast/commit/ae547709452491c219983bdd40b4349ce8b758e1))
+
 ## 0.1.0 (2026-12-20)
 
 
