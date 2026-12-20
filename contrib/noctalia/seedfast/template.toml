@@ -1,0 +1,9 @@
+[catalog.seedfast]
+name = "seedfast"
+category = "utility"
+
+[templates.seedfast]
+input_path_modes = { dark = "seedfast-dark.json", light = "seedfast-light.json" }
+output_path = "$XDG_CONFIG_HOME/seedfast/themes/noctalia.json"
+post_hook = "flatpak run io.github.raphael_soares.seedfast reload-themes >/dev/null 2>&1 || true"
+requires_path = "$XDG_CONFIG_HOME/seedfast"

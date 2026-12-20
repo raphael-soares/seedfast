@@ -36,6 +36,10 @@ flatpak run io.github.raphael_soares.seedfast
 
 `flatpak update` brings later releases. Each [GitHub Release](https://github.com/raphael-soares/seedfast/releases) also carries the bundle for an offline install.
 
+## Follow the desktop colors
+
+seedfast is light or dark as the desktop asks. With the Noctalia shell it can take the whole palette: [`contrib/noctalia/seedfast`](contrib/noctalia/seedfast) has a template that writes `~/.config/seedfast/themes/noctalia.json` and tells the running app to reload it, so the window changes with the desktop. Until the Noctalia community catalog carries it, copy the folder into your Noctalia templates and register it as a user template.
+
 ## Use
 
 Open seedfast and press **Add Torrent…** in the toolbar, or open a magnet link from a site. Pick a category and where to save, check the files, then confirm. Right-click a row to start, stop, recheck, set a category or tags, move the data, copy the magnet, open the folder or delete.
