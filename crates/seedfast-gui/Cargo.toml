@@ -1,0 +1,50 @@
+[package]
+name = "seedfast-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "seedfast_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "seedfast-gui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+fastframe-desktop.workspace = true
+fastframe-file.workspace = true
+fastframe-fonts.workspace = true
+fastframe-icons.workspace = true
+fastframe-instance.workspace = true
+fastframe-log.workspace = true
+fastframe-notifications.workspace = true
+fastframe-shell.workspace = true
+fastframe-text.workspace = true
+fastframe-theme.workspace = true
+fastframe-tray.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+log.workspace = true
+resvg.workspace = true
+seedfast-api = { path = "../seedfast-api" }
+seedfast-core = { path = "../seedfast-core" }
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "fs", "signal"] }
+zbus.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

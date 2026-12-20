@@ -1,0 +1,123 @@
+name: Flatpak
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to publish again; empty only builds
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Release tag; publishes to Pages and attaches the bundle to that release
+        type: string
+        required: true
+
+concurrency:
+  group: flatpak-${{ inputs.release_tag && 'pages' || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  APP_ID: io.github.raphael_soares.seedfast
+  SITE_URL: https://raphael-soares.github.io/seedfast/
+  # The pull asks for exactly the parents the prune keeps: Pages answers 503,
+  # not 404, for the pruned commit past them, and ostree only stops on 404.
+  HISTORY_DEPTH: 10
+
+jobs:
+  build:
+    if: >-
+      ${{ inputs.release_tag != ''
+      || !startsWith(github.event.head_commit.message, 'chore(main): release') }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Restore the published history
+        if: inputs.release_tag != ''
+        run: |
+          ostree init --repo=repo --mode=archive-z2
+          ostree remote add --repo=repo --no-gpg-verify published "$SITE_URL"
+          status=$(curl -s -o /dev/null -w '%{http_code}' "${SITE_URL}refs/heads/app/$APP_ID/x86_64/master")
+          case "$status" in
+            404) echo "No published history yet; starting a new repository." ;;
+            200) ostree pull --repo=repo --mirror --depth="$HISTORY_DEPTH" published "app/$APP_ID/x86_64/master" ;;
+            *) echo "Unexpected HTTP $status from the published repository" >&2; exit 1 ;;
+          esac
+
+      - name: Import the signing key
+        if: inputs.release_tag != ''
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: printf '%s' "$FLATPAK_GPG_PRIVATE_KEY" | gpg --batch --import
+
+      - name: Stamp the release date in the metainfo
+        if: inputs.release_tag != ''
+        run: sed -i -E "s/(<release version=\"[^\"]+\" date=\")[^\"]+/\1$(date -u +%F)/" packaging/flatpak/$APP_ID.metainfo.xml
+
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6.8
+        with:
+          bundle: seedfast.flatpak
+          manifest-path: packaging/flatpak/io.github.raphael_soares.seedfast.yml
+          cache-key: flatpak-builder-${{ hashFiles('packaging/flatpak/io.github.raphael_soares.seedfast.yml', 'packaging/flatpak/cargo-sources.json') }}
+          gpg-sign: ${{ inputs.release_tag != '' && secrets.FLATPAK_GPG_KEY_ID || '' }}
+          artifact-name: seedfast.flatpak
+
+      - name: Publish the repository files
+        if: inputs.release_tag != ''
+        env:
+          GPG_KEY_ID: ${{ secrets.FLATPAK_GPG_KEY_ID }}
+        run: |
+          flatpak build-update-repo --gpg-sign="$GPG_KEY_ID" --title=seedfast \
+            --prune --prune-depth="$HISTORY_DEPTH" --generate-static-deltas repo
+          cp packaging/flatpak/seedfast.flatpakrepo "packaging/flatpak/$APP_ID.flatpakref" repo/
+
+      - uses: actions/upload-pages-artifact@v5.0.0
+        if: inputs.release_tag != ''
+        with:
+          path: repo
+
+  deploy:
+    if: inputs.release_tag != ''
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1
+
+  release-asset:
+    if: inputs.release_tag != ''
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: seedfast.flatpak
+
+      - name: Attach the bundle to the release
+        run: |
+          mv seedfast.flatpak "seedfast-${TAG#v}-x86_64.flatpak"
+          gh release upload "$TAG" "seedfast-${TAG#v}-x86_64.flatpak" --repo "$GITHUB_REPOSITORY" --clobber

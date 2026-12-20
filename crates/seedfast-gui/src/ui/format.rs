@@ -1,0 +1,90 @@
+//! Numbers as the window shows them.
+
+const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+
+/// A size in decimal units: `512 B`, `1.8 GB`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // sizes shown with one decimal
+pub fn bytes(count: u64) -> String {
+    let mut value = count as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{count} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// A transfer rate: `0 B/s`, `12.0 MB/s`.
+#[must_use]
+pub fn speed(bytes_per_second: u64) -> String {
+    format!("{}/s", bytes(bytes_per_second))
+}
+
+/// A span of seconds, truncated: `4 s`, `3 min`, `1 h 5 min`, `2 d 3 h`.
+#[must_use]
+pub fn duration(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    if seconds < MINUTE {
+        format!("{seconds} s")
+    } else if seconds < HOUR {
+        format!("{} min", seconds / MINUTE)
+    } else if seconds < DAY {
+        let minutes = (seconds % HOUR) / MINUTE;
+        if minutes == 0 {
+            format!("{} h", seconds / HOUR)
+        } else {
+            format!("{} h {minutes} min", seconds / HOUR)
+        }
+    } else {
+        let hours = (seconds % DAY) / HOUR;
+        if hours == 0 {
+            format!("{} d", seconds / DAY)
+        } else {
+            format!("{} d {hours} h", seconds / DAY)
+        }
+    }
+}
+
+/// Time left, rounded up to the minute so a wait never reads shorter than it is.
+#[must_use]
+pub fn eta(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    if seconds < MINUTE {
+        duration(seconds)
+    } else {
+        duration(seconds.div_ceil(MINUTE) * MINUTE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_use_decimal_units_with_one_decimal_above_a_byte() {
+        assert_eq!(bytes(0), "0 B");
+        assert_eq!(bytes(999), "999 B");
+        assert_eq!(bytes(1_000), "1.0 KB");
+        assert_eq!(bytes(12_400_000), "12.4 MB");
+        assert_eq!(bytes(4_300_000_000), "4.3 GB");
+        assert_eq!(speed(12_000_000), "12.0 MB/s");
+    }
+
+    #[test]
+    fn durations_are_truncated_and_only_the_eta_rounds_up() {
+        assert_eq!(duration(4), "4 s");
+        assert_eq!(duration(119), "1 min");
+        assert_eq!(duration(3_900), "1 h 5 min");
+        assert_eq!(duration(90_000), "1 d 1 h");
+        assert_eq!(duration(172_800), "2 d");
+        assert_eq!(eta(4), "4 s");
+        assert_eq!(eta(61), "2 min");
+    }
+}

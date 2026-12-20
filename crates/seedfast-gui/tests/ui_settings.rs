@@ -1,0 +1,182 @@
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::sync::Arc;
+
+use common::{Frame, harness, view_model};
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+use seedfast_core::config::Config;
+use seedfast_core::import::ImportReport;
+use seedfast_gui::ui::{
+    self, Action, FolderPurpose, ImportView, SettingsPane, SettingsView, ViewModel, settings,
+};
+
+fn open(settings_view: SettingsView) -> Harness<'static, Frame> {
+    let mut vm = view_model(Vec::new(), &[]);
+    vm.config = Some(Config::default());
+    vm.settings = Some(settings_view);
+    let mut harness = harness(vm, |ui, vm| {
+        settings::show(ui, vm, vm.settings.as_ref().unwrap())
+    });
+    harness.run_steps(5);
+    harness
+}
+
+fn pane(pane: SettingsPane) -> SettingsView {
+    SettingsView {
+        pane,
+        ..SettingsView::default()
+    }
+}
+
+#[test]
+fn toggling_api_emits_save_config_with_enabled() {
+    let mut harness = open(pane(SettingsPane::Api));
+
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Enable API")
+        .click();
+    harness.run_steps(5);
+
+    let mut expected = Config::default();
+    expected.api.enabled = true;
+    assert_eq!(
+        harness.state().actions,
+        [Action::SaveConfig(Box::new(expected))]
+    );
+}
+
+#[test]
+fn choosing_pane_emits_select() {
+    let mut harness = open(SettingsView::default());
+
+    harness.get_by_label("Speed").click();
+    harness.run_steps(5);
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::SelectSettingsPane(SettingsPane::Speed)]
+    );
+}
+
+#[test]
+fn import_shows_report_counts() {
+    let report = ImportReport {
+        added: vec!["a".into(), "b".into(), "c".into()],
+        skipped_known: vec!["d".into(), "e".into()],
+        failed: vec![("0123456789abcdef".into(), "No torrent file".into())],
+    };
+    let harness = open(SettingsView {
+        pane: SettingsPane::Import,
+        import: Some(ImportView::Done(Arc::new(report))),
+        ..SettingsView::default()
+    });
+
+    assert!(harness.query_by_label("3 added").is_some());
+    assert!(harness.query_by_label("2 already known").is_some());
+    assert!(harness.query_by_label("1 failed").is_some());
+    assert!(
+        harness
+            .query_by_label("01234567: No torrent file")
+            .is_some()
+    );
+}
+
+#[test]
+fn choosing_the_backup_folder_asks_for_the_chooser() {
+    let mut harness = open(pane(SettingsPane::Import));
+
+    harness.get_by_label("Choose\u{2026}").click();
+    harness.run_steps(5);
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::PickFolder(FolderPurpose::Import)]
+    );
+}
+
+#[test]
+fn remove_password_only_when_saved() {
+    let without = open(pane(SettingsPane::Api));
+    assert!(without.query_by_label("Remove Password").is_none());
+
+    let mut with = open(SettingsView {
+        pane: SettingsPane::Api,
+        api_password_saved: true,
+        ..SettingsView::default()
+    });
+    with.get_by_label("Remove Password").click();
+    with.run_steps(5);
+
+    assert_eq!(
+        with.state().actions,
+        [Action::SetApiPassword(String::new())]
+    );
+}
+
+#[test]
+fn a_speed_limit_is_saved_when_entered() {
+    let mut harness = open(pane(SettingsPane::Speed));
+
+    let field = harness.get_by_role_and_label(Role::TextInput, "Download limit");
+    field.click();
+    field.type_text("500");
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(5);
+
+    let mut expected = Config::default();
+    expected.limits.down = Some(500_000);
+    assert_eq!(
+        harness.state().actions,
+        [Action::SaveConfig(Box::new(expected))]
+    );
+}
+
+#[test]
+fn close_emits_close() {
+    let mut harness = open(SettingsView::default());
+
+    harness.get_by_label("Close").click();
+    harness.run_steps(5);
+
+    assert_eq!(harness.state().actions, [Action::CloseSettings]);
+}
+
+#[test]
+fn escape_emits_close() {
+    let mut harness = open(SettingsView::default());
+
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(5);
+
+    assert_eq!(harness.state().actions, [Action::CloseSettings]);
+}
+
+#[test]
+fn settings_stay_editable_after_the_engine_failed_to_start() {
+    let vm = ViewModel {
+        snapshot: None,
+        engine_failed: Some("The listen port is in use".to_owned()),
+        config: Some(Config::default()),
+        settings: Some(pane(SettingsPane::Api)),
+        ..view_model(Vec::new(), &[])
+    };
+    let mut harness = harness(vm, ui::root);
+    harness.run_steps(5);
+
+    harness
+        .get_by_role_and_label(Role::CheckBox, "Enable API")
+        .click();
+    harness.run_steps(5);
+
+    let mut expected = Config::default();
+    expected.api.enabled = true;
+    assert_eq!(
+        harness.state().actions,
+        [Action::SaveConfig(Box::new(expected))]
+    );
+}

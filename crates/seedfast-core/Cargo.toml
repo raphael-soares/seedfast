@@ -1,0 +1,33 @@
+[package]
+name = "seedfast-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+fastframe-file.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+jiff.workspace = true
+librqbit.workspace = true
+log.workspace = true
+oo7.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+toml.workspace = true
+
+[dev-dependencies]
+librqbit.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

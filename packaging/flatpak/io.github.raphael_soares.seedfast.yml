@@ -1,0 +1,45 @@
+app-id: io.github.raphael_soares.seedfast
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: seedfast-gui
+
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=ipc
+  - --share=network
+  - --filesystem=xdg-download
+  - --filesystem=home
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.StatusNotifierWatcher
+
+modules:
+  - name: seedfast
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/seedfast/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo build --offline --locked --release --jobs "${FLATPAK_BUILDER_N_JOBS}" -p seedfast-cli -p seedfast-gui
+      - install -Dm755 target/release/seedfast /app/bin/seedfast
+      - install -Dm755 target/release/seedfast-gui /app/bin/seedfast-gui
+      - install -Dm644 packaging/flatpak/io.github.raphael_soares.seedfast.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/io.github.raphael_soares.seedfast.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 crates/seedfast-gui/assets/app-icon/seedfast.svg /app/share/icons/hicolor/scalable/apps/io.github.raphael_soares.seedfast.svg
+      - |
+        for size in 16 32 48 64 128 256 512; do
+          install -Dm644 crates/seedfast-gui/assets/app-icon/seedfast-$size.png \
+            /app/share/icons/hicolor/${size}x${size}/apps/io.github.raphael_soares.seedfast.png
+        done
+    sources:
+      - type: dir
+        path: ../..
+        skip: [.git, target, .dev, .scratch, .superpowers, repo, seedfast.flatpak]
+      - cargo-sources.json
