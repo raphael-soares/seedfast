@@ -72,6 +72,11 @@ pub enum Op {
         hash: String,
         files: Vec<usize>,
     },
+    /// Renames a category and the ones below it.
+    RenameCategory {
+        from: String,
+        to: String,
+    },
 }
 
 #[derive(Debug)]
@@ -782,6 +787,7 @@ async fn apply(engine: &Engine, op: Op, emitter: &Emitter) -> Result<(), EngineE
             Ok(())
         }
         Op::SetOnlyFiles { hash, files } => engine.set_only_files(&hash, &files).await,
+        Op::RenameCategory { from, to } => engine.rename_category(&from, &to),
     }
 }
 

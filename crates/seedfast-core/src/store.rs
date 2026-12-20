@@ -133,6 +133,41 @@ impl Store {
         default.to_path_buf()
     }
 
+    /// Renames `from` and every category below it so that `from` becomes
+    /// `to`, in the categories and in the torrents that use them. `from`
+    /// may exist only as the parent of another category. False, with
+    /// nothing changed, when nothing is named `from` or below it, `to` is
+    /// taken or `to` lies inside `from`.
+    pub fn rename_category(&mut self, from: &str, to: &str) -> bool {
+        let renamed = |category: &str| -> Option<String> {
+            let rest = category.strip_prefix(from)?;
+            (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
+        };
+        let known = self.categories.keys().any(|name| renamed(name).is_some())
+            || self
+                .entries
+                .values()
+                .any(|entry| renamed(&entry.category).is_some());
+        if !known || self.categories.contains_key(to) || renamed(to).is_some() {
+            return false;
+        }
+        self.categories = std::mem::take(&mut self.categories)
+            .into_iter()
+            .map(|(name, category)| (renamed(&name).unwrap_or(name), category))
+            .collect();
+        for entry in self.entries.values_mut() {
+            if let Some(name) = renamed(&entry.category) {
+                entry.category = name;
+            }
+        }
+        for pending in self.pending.values_mut() {
+            if let Some(name) = renamed(&pending.category) {
+                pending.category = name;
+            }
+        }
+        true
+    }
+
     /// The entry for `hash`, created uncategorised and added `now` when the
     /// engine holds a torrent the store never heard of.
     pub fn entry_or_default(&mut self, hash: &str, now: Timestamp) -> &mut Entry {
@@ -216,6 +251,44 @@ mod tests {
             Store::load(&dir.path().join("none.json")).unwrap(),
             Store::default()
         );
+    }
+
+    #[test]
+    fn renaming_a_category_takes_its_children_and_torrents_along() {
+        let mut store = Store::default();
+        for name in ["Games", "ROMs", "ROMs/PSP", "ROMsExtra"] {
+            store.categories.insert(name.into(), Category::default());
+        }
+        store.entries.insert(
+            "aa".into(),
+            Entry {
+                category: "ROMs/PSP".into(),
+                ..Entry::default()
+            },
+        );
+
+        assert!(store.rename_category("ROMs", "Games/ROMs"));
+
+        let names: Vec<&str> = store.categories.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["Games", "Games/ROMs", "Games/ROMs/PSP", "ROMsExtra"]
+        );
+        assert_eq!(store.entries["aa"].category, "Games/ROMs/PSP");
+    }
+
+    #[test]
+    fn a_category_cannot_move_into_itself_or_onto_a_taken_name() {
+        let mut store = Store::default();
+        for name in ["Games", "Games/PC", "PC"] {
+            store.categories.insert(name.into(), Category::default());
+        }
+        let before = store.clone();
+
+        assert!(!store.rename_category("Games", "Games/PC/Games"));
+        assert!(!store.rename_category("PC", "Games/PC"));
+        assert!(!store.rename_category("Missing", "Other"));
+        assert_eq!(store, before);
     }
 
     #[test]

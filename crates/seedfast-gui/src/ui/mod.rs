@@ -10,10 +10,11 @@ pub mod log;
 pub mod menu;
 pub mod settings;
 pub mod sidebar;
+pub mod toast;
 pub mod toolbar;
 pub mod widgets;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -88,6 +89,14 @@ pub enum AddAction {
     },
 }
 
+/// The torrents a drag carries, in the list's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraggedTorrents(pub Vec<String>);
+
+/// The category a drag carries, by path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraggedCategory(pub String);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DetailTab {
     #[default]
@@ -95,6 +104,8 @@ pub enum DetailTab {
     Files,
     Trackers,
     Peers,
+    /// Category, tags and where the data lives.
+    Options,
 }
 
 /// The detail pane while it shows one torrent.
@@ -180,6 +191,9 @@ pub struct ViewModel {
     /// The visible columns, in order.
     pub columns: Vec<Column>,
     pub sort: Sort,
+    /// The order the user dragged the rows into, as hashes; it applies
+    /// while `sort.manual` is set.
+    pub order: Arc<[String]>,
     pub add: Option<AddView>,
     /// The torrents the delete question is about.
     pub deleting: Option<Vec<String>>,
@@ -187,6 +201,8 @@ pub struct ViewModel {
     pub settings: Option<SettingsView>,
     /// The log, while its view shows.
     pub log: Option<Arc<[LogLine]>>,
+    /// What the last reversible change did, while it can be undone.
+    pub toast: Option<String>,
 }
 
 impl ViewModel {
@@ -195,6 +211,11 @@ impl ViewModel {
         menu::AppMenu {
             online: self.engine_failed.is_none() && self.snapshot.is_some(),
             all_stopped: self.snapshot.as_deref().is_some_and(Snapshot::all_stopped),
+            alt_limits: self
+                .snapshot
+                .as_deref()
+                .is_some_and(|snapshot| snapshot.server.use_alt_speed_limits),
+            log_open: self.log.is_some(),
         }
     }
 
@@ -212,7 +233,17 @@ impl ViewModel {
             .filter(|t| self.filter.matches(t))
             .filter(|t| needle.is_empty() || t.name.to_lowercase().contains(&needle))
             .collect();
-        list::sort(&mut rows, self.sort);
+        if self.sort.manual {
+            let places: HashMap<&str, usize> = self
+                .order
+                .iter()
+                .enumerate()
+                .map(|(place, hash)| (hash.as_str(), place))
+                .collect();
+            rows.sort_by_key(|t| places.get(t.hash.as_str()).copied().unwrap_or(usize::MAX));
+        } else {
+            list::sort(&mut rows, self.sort);
+        }
         rows
     }
 
@@ -238,6 +269,20 @@ pub enum Action {
     /// The same column again flips the direction.
     SortBy(Column),
     SetColumns(Vec<Column>),
+    /// Puts the dragged rows before or after `target` and keeps that order.
+    Reorder {
+        hashes: Vec<String>,
+        target: String,
+        after: bool,
+    },
+    /// Moves a category and the ones below it under `parent`; empty is the
+    /// top level.
+    MoveCategory {
+        from: String,
+        parent: String,
+    },
+    /// Takes back the change the toast describes.
+    Undo,
     OpenAdd,
     Add(AddAction),
     /// Asks whether to delete the files too.
@@ -275,10 +320,8 @@ pub enum Action {
 #[must_use]
 pub fn root(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
     let palette = theme::palette(ui.ctx());
-    let mut actions = toolbar::show(ui, vm);
-    if vm.engine_failed.is_none() && vm.snapshot.is_some() {
-        actions.extend(sidebar::show(ui, vm));
-    }
+    let mut actions = sidebar::show(ui, vm);
+    actions.extend(toolbar::show(ui, vm));
     if let Some(lines) = &vm.log {
         actions.extend(log::show(ui, lines));
     }
@@ -299,11 +342,14 @@ pub fn root(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
             (None, None) => {
                 empty_state(ui, Icon::Plug, "Starting…", None, None);
             }
-            (Some(_), None) => match &vm.detail {
-                Some(detail) => actions.extend(detail::show(ui, vm, detail)),
-                None => actions.extend(list::show(ui, vm)),
-            },
+            (Some(_), None) => actions.extend(list::show(ui, vm)),
         });
+    if let Some(detail) = &vm.detail
+        && vm.engine_failed.is_none()
+        && vm.snapshot.is_some()
+    {
+        actions.extend(detail::show(ui, vm, detail));
+    }
     if let Some(settings) = &vm.settings {
         actions.extend(settings::show(ui, vm, settings));
     }
@@ -312,6 +358,9 @@ pub fn root(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
     }
     if let Some(hashes) = &vm.deleting {
         actions.extend(delete::show(ui, vm, hashes));
+    }
+    if let Some(text) = &vm.toast {
+        actions.extend(toast::show(ui, text));
     }
     actions
 }

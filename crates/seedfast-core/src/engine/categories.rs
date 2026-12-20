@@ -123,4 +123,20 @@ impl Engine {
         }
         self.save()
     }
+
+    /// Renames a category and the ones below it; their torrents follow and
+    /// their files stay where they are.
+    ///
+    /// # Errors
+    /// `to` is not a valid category path, `from` does not exist, `to`
+    /// exists or lies inside `from`, or the store cannot be saved.
+    pub fn rename_category(&self, from: &str, to: &str) -> Result<(), EngineError> {
+        check_name(to)?;
+        if !self.store().rename_category(from, to) {
+            return Err(invalid(format!(
+                "\"{from}\" cannot become \"{to}\": the name is taken or the category is gone."
+            )));
+        }
+        self.save()
+    }
 }

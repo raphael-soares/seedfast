@@ -78,12 +78,19 @@ pub fn item(ui: &mut Ui, palette: &Palette, icon: Icon, label: &str, tone: Tone)
 
 /// What the window menu offers, the same rows as the tray's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "independent menu states")]
 pub struct AppMenu {
     /// The engine answers: `Stop All` and `Resume All` can reach it.
     pub online: bool,
     /// Every torrent is stopped, so the row resumes instead of stopping.
     pub all_stopped: bool,
+    pub alt_limits: bool,
+    pub log_open: bool,
 }
+
+pub const ALT_LIMITS: &str = "Alternative Speed Limits";
+pub const LOG: &str = "Log";
+pub const SETTINGS: &str = "Settings…";
 
 /// The button that opens the window menu, laid out where the caller puts it.
 #[must_use]
@@ -104,6 +111,24 @@ pub fn app_menu(ui: &mut Ui, menu: AppMenu) -> Vec<Action> {
         };
         if item(ui, &palette, icon, label, tone) {
             actions.push(Action::Op(op));
+        }
+        let mark = |on: bool, off: Icon| if on { Icon::Check } else { off };
+        if item(
+            ui,
+            &palette,
+            mark(menu.alt_limits, Icon::Gauge),
+            ALT_LIMITS,
+            tone,
+        ) {
+            actions.push(Action::SetAltLimits(!menu.alt_limits));
+        }
+        ui.separator();
+        let log = mark(menu.log_open, Icon::ScrollText);
+        if item(ui, &palette, log, LOG, Tone::Normal) {
+            actions.push(Action::ToggleLog);
+        }
+        if item(ui, &palette, Icon::Settings, SETTINGS, Tone::Normal) {
+            actions.push(Action::OpenSettings);
         }
         ui.separator();
         if item(ui, &palette, Icon::EyeOff, "Hide Window", Tone::Normal) {

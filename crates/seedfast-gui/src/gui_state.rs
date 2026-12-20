@@ -88,17 +88,15 @@ impl Column {
     ];
 
     /// The columns a first run shows, in order.
-    pub const DEFAULT: [Self; 10] = [
+    pub const DEFAULT: [Self; 8] = [
         Self::Name,
-        Self::Size,
-        Self::Progress,
         Self::Status,
-        Self::Seeds,
-        Self::Peers,
+        Self::Size,
         Self::DownSpeed,
         Self::UpSpeed,
         Self::Eta,
         Self::Ratio,
+        Self::Category,
     ];
 }
 
@@ -107,6 +105,9 @@ impl Column {
 pub struct Sort {
     pub column: Column,
     pub descending: bool,
+    /// The rows follow the order they were dragged into, not a column.
+    #[serde(default)]
+    pub manual: bool,
 }
 
 impl Default for Sort {
@@ -114,6 +115,7 @@ impl Default for Sort {
         Self {
             column: Column::Added,
             descending: true,
+            manual: false,
         }
     }
 }
@@ -128,6 +130,8 @@ pub struct GuiState {
     pub sort: Sort,
     /// The category the add sheet picked last.
     pub last_category: String,
+    /// The order the rows were dragged into, as hashes.
+    pub order: Vec<String>,
 }
 
 impl Default for GuiState {
@@ -138,6 +142,7 @@ impl Default for GuiState {
             columns: Column::DEFAULT.to_vec(),
             sort: Sort::default(),
             last_category: String::new(),
+            order: Vec::new(),
         }
     }
 }
@@ -215,8 +220,10 @@ mod tests {
             sort: Sort {
                 column: Column::Size,
                 descending: false,
+                manual: true,
             },
             last_category: "Books/Mangas".into(),
+            order: vec!["bb".into(), "aa".into()],
         };
         std::fs::write(&path, saved.to_json().unwrap()).unwrap();
 

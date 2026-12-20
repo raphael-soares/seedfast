@@ -62,30 +62,31 @@ fn hashes(list: &[&str]) -> Vec<String> {
     list.iter().map(|h| (*h).to_owned()).collect()
 }
 
-#[test]
-fn sidebar_counts_nested_categories() {
-    let mut harness = sidebar(library());
+fn window(vm: ViewModel) -> Harness<'static, Frame> {
+    harness(vm, ui::root)
+}
 
-    harness.run();
-
-    harness.get_by_label("All, 3");
-    harness.get_by_label("Books, 2");
-    harness.get_by_label("Mangas, 1");
-    harness.get_by_label("Uncategorized, 1");
+fn tagged(hash: &str, name: &str, tag: &str) -> Torrent {
+    Torrent {
+        tags: vec![tag.into()],
+        ..torrent(hash, name, State::Downloading)
+    }
 }
 
 #[test]
-fn clicking_a_category_selects_its_filter() {
+fn a_category_shows_its_children_once_it_is_clicked() {
     let mut harness = sidebar(library());
-
-    harness.get_by_label("Mangas, 1").click();
     harness.run();
 
+    harness.get_by_label("All Torrents, 3");
+    assert!(harness.query_by_label("Mangas").is_none());
+    harness.get_by_label("Books").click();
+    harness.run();
+
+    harness.get_by_label("Mangas");
     assert_eq!(
         harness.state().actions,
-        [Action::SelectFilter(Filter::Category(
-            "Books/Mangas".into()
-        ))]
+        [Action::SelectFilter(Filter::Category("Books".into()))]
     );
 }
 
@@ -98,86 +99,280 @@ fn the_selected_filter_is_marked_in_the_sidebar() {
     harness.run();
 
     assert_eq!(
-        harness.get_by_label("Books, 2").accesskit_node().toggled(),
+        harness.get_by_label("Books").accesskit_node().toggled(),
         Some(egui::accesskit::Toggled::True)
     );
     assert_eq!(
-        harness.get_by_label("All, 3").accesskit_node().toggled(),
+        harness
+            .get_by_label("All Torrents, 3")
+            .accesskit_node()
+            .toggled(),
         Some(egui::accesskit::Toggled::False)
     );
 }
 
 #[test]
-fn states_tags_and_trackers_wait_under_advanced_until_it_is_opened() {
-    let mut harness = sidebar(library());
-    harness.run();
-
-    assert!(harness.query_by_label("Downloading, 3").is_none());
-    harness.get_by_label("Advanced").click();
-    harness.run();
-
-    harness.get_by_label("Downloading, 3");
-    harness.get_by_label("Seeding, 0");
-    harness.get_by_label("Untagged, 3");
-}
-
-#[test]
-fn a_state_filter_opens_advanced_and_selects_it() {
+fn a_closed_category_is_marked_while_a_child_of_it_is_the_filter() {
     let mut vm = library();
-    vm.filter = Filter::State(StateFilter::Stopped);
+    vm.filter = Filter::Category("Books/Mangas".into());
     let mut harness = sidebar(vm);
 
     harness.run();
 
-    harness.get_by_label("Stopped, 0");
-}
-
-#[test]
-fn selecting_two_rows_and_stop_emits_one_op() {
-    let mut vm = three_rows();
-    vm.selection = set(&["aa", "bb"]);
-    let mut harness = toolbar(vm);
-
-    harness.get_by_label("Stop").click();
-    harness.run();
-
     assert_eq!(
-        harness.state().actions,
-        [Action::Op(Op::Stop(hashes(&["aa", "bb"])))]
+        harness.get_by_label("Books").accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
     );
 }
 
 #[test]
-fn start_and_delete_act_on_the_selection_too() {
+fn uncategorized_shows_only_while_a_torrent_has_no_category() {
+    let mut harness = sidebar(library());
+    harness.run();
+    harness.get_by_label("Uncategorized");
+
+    let mut harness = sidebar(view_model(
+        vec![with_category("aa", "Dune", "Books")],
+        &["Books"],
+    ));
+    harness.run();
+    assert!(harness.query_by_label("Uncategorized").is_none());
+}
+
+#[test]
+fn status_lists_only_the_states_some_torrent_is_in() {
+    let mut harness = sidebar(three_rows());
+
+    harness.run();
+
+    harness.get_by_label("Downloading, 3");
+    harness.get_by_label("Stopped");
+    assert!(harness.query_by_label("Seeding").is_none());
+    harness.get_by_label("Stopped").click();
+    harness.run();
+    assert_eq!(
+        harness.state().actions,
+        [Action::SelectFilter(Filter::State(StateFilter::Stopped))]
+    );
+}
+
+#[test]
+fn tags_wait_folded_until_their_title_is_clicked() {
+    let mut harness = sidebar(view_model(vec![tagged("aa", "Alpha", "library")], &[]));
+    harness.run();
+
+    assert!(harness.query_by_label("library").is_none());
+    harness.get_by_label("Tags").click();
+    harness.run();
+    harness.get_by_label("library").click();
+    harness.run();
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::SelectFilter(Filter::Tag("library".into()))]
+    );
+}
+
+#[test]
+fn the_window_menu_reaches_the_limits_the_log_and_the_settings() {
+    let mut harness = sidebar(three_rows());
+
+    for label in ["Alternative Speed Limits", "Log", "Settings…"] {
+        harness.get_by_label("seedfast Menu").click();
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+
+    assert_eq!(
+        harness.state().actions,
+        [
+            Action::SetAltLimits(true),
+            Action::ToggleLog,
+            Action::OpenSettings
+        ]
+    );
+}
+
+/// The sidebar draws first, so its row comes before a cell with the same text.
+fn sidebar_row(harness: &Harness<'static, Frame>, label: &str) -> egui::Pos2 {
+    let row = harness.get_all_by_label(label).next().unwrap();
+    row.rect().center()
+}
+
+fn drag(harness: &mut Harness<'static, Frame>, from: &str, to: egui::Pos2) {
+    let start = harness.get_by_label(from).rect().center();
+    harness.drag_at(start);
+    harness.run();
+    harness.hover_at(start + egui::vec2(0.0, 6.0));
+    harness.run();
+    harness.hover_at(to);
+    harness.run();
+    harness.drop_at(to);
+    harness.run();
+}
+
+#[test]
+fn dropping_a_torrent_on_a_category_moves_it_there() {
+    let mut harness = window(library());
+    let books = sidebar_row(&harness, "Books");
+
+    drag(&mut harness, "Alien", books);
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::SetCategory {
+            hashes: hashes(&["cc"]),
+            category: "Books".into()
+        })]
+    );
+}
+
+#[test]
+fn dropping_a_selected_torrent_takes_the_whole_selection() {
+    let mut vm = library();
+    vm.selection = set(&["aa", "cc"]);
+    let mut harness = window(vm);
+    let books = sidebar_row(&harness, "Books");
+
+    drag(&mut harness, "Alien", books);
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::SetCategory {
+            hashes: hashes(&["aa", "cc"]),
+            category: "Books".into()
+        })]
+    );
+}
+
+#[test]
+fn dropping_a_torrent_below_another_reorders_the_list() {
+    let mut harness = list(three_rows());
+    let charlie = harness.get_by_label("Charlie").rect();
+
+    drag(
+        &mut harness,
+        "Alpha",
+        charlie.center() + egui::vec2(0.0, 6.0),
+    );
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Reorder {
+            hashes: hashes(&["aa"]),
+            target: "cc".into(),
+            after: true
+        }]
+    );
+}
+
+#[test]
+fn dropping_a_category_on_another_moves_it_inside() {
+    let mut harness = sidebar(view_model(Vec::new(), &["Books", "Games"]));
+    let games = harness.get_by_label("Games").rect().center();
+
+    drag(&mut harness, "Books", games);
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::MoveCategory {
+            from: "Books".into(),
+            parent: "Games".into()
+        }]
+    );
+}
+
+#[test]
+fn a_category_cannot_be_dropped_on_its_own_parent() {
+    let mut vm = library();
+    vm.filter = Filter::Category("Books".into());
+    let mut harness = sidebar(vm);
+    harness.get_by_label("Books").click();
+    harness.run();
+    harness.state_mut().actions.clear();
+    let books = harness.get_by_label("Books").rect().center();
+
+    drag(&mut harness, "Mangas", books);
+
+    assert_eq!(harness.state().actions, []);
+}
+
+#[test]
+fn the_rows_follow_the_order_they_were_dragged_into() {
+    let mut vm = three_rows();
+    vm.sort.manual = true;
+    vm.order = hashes(&["cc", "aa"]).into();
+
+    assert_eq!(names(&vm.visible()), ["Charlie", "Alpha", "Bravo"]);
+}
+
+#[test]
+fn space_stops_the_selection_and_starts_it_when_it_is_stopped() {
+    let mut vm = three_rows();
+    vm.selection = set(&["aa", "bb"]);
+    let mut harness = list(vm);
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::Stop(hashes(&["aa", "bb"])))]
+    );
+
+    let mut vm = three_rows();
+    vm.selection = set(&["cc"]);
+    let mut harness = list(vm);
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::Start(hashes(&["cc"])))]
+    );
+}
+
+#[test]
+fn delete_asks_and_the_arrows_move_the_selection() {
     let mut vm = three_rows();
     vm.selection = set(&["bb"]);
-    let mut harness = toolbar(vm);
+    let mut harness = list(vm);
 
-    harness.get_by_label("Start").click();
-    harness.get_by_label("Delete…").click();
+    harness.key_press(egui::Key::Delete);
+    harness.run();
+    harness.key_press(egui::Key::ArrowDown);
     harness.run();
 
     assert_eq!(
         harness.state().actions,
         [
-            Action::Op(Op::Start(hashes(&["bb"]))),
-            Action::AskDelete(hashes(&["bb"]))
+            Action::AskDelete(hashes(&["bb"])),
+            Action::SetSelection(set(&["cc"]))
         ]
     );
 }
 
 #[test]
-fn without_a_selection_start_stop_and_delete_cannot_be_clicked() {
-    let mut harness = toolbar(three_rows());
+fn the_keys_rest_while_something_covers_the_list() {
+    let mut vm = three_rows();
+    vm.selection = set(&["bb"]);
+    vm.deleting = Some(hashes(&["bb"]));
+    let mut harness = list(vm);
+
+    harness.key_press(egui::Key::Space);
+    harness.key_press(egui::Key::Delete);
+    harness.run();
+
+    assert_eq!(harness.state().actions, []);
+}
+
+#[test]
+fn the_toolbar_names_what_the_list_shows() {
+    let mut vm = library();
+    vm.filter = Filter::Category("Books/Mangas".into());
+    let mut harness = toolbar(vm);
 
     harness.run();
 
-    for label in ["Start", "Stop", "Delete…"] {
-        assert!(harness.get_by_label(label).accesskit_node().is_disabled());
-    }
-    harness.get_by_label("Stop").click();
-    harness.run();
-    assert!(harness.state().actions.is_empty());
+    harness.get_by_label("Mangas");
 }
 
 #[test]
@@ -254,7 +449,7 @@ fn ctrl_click_on_a_selected_row_takes_it_out() {
 }
 
 #[test]
-fn a_plain_click_selects_only_that_row() {
+fn a_plain_click_shows_that_torrent() {
     let mut vm = three_rows();
     vm.selection = set(&["aa", "bb"]);
     let mut harness = list(vm);
@@ -262,10 +457,7 @@ fn a_plain_click_selects_only_that_row() {
     harness.get_by_label("Charlie").click();
     harness.run();
 
-    assert_eq!(
-        harness.state().actions,
-        [Action::SetSelection(set(&["cc"]))]
-    );
+    assert_eq!(harness.state().actions, [Action::ShowDetail("cc".into())]);
 }
 
 #[test]
@@ -492,14 +684,14 @@ fn column_names(actions: &[Action]) -> Vec<Column> {
 fn column_order_persists() {
     let mut harness = list(three_rows());
 
-    harness.get_by_label("Seeds").click_secondary();
+    harness.get_by_label("Ratio").click_secondary();
     harness.run();
     harness.get_by_label("Move Left").click();
     harness.run();
 
     let columns = column_names(&harness.state().actions);
     let mut expected = Column::DEFAULT.to_vec();
-    expected.swap(3, 4);
+    expected.swap(5, 6);
     assert_eq!(columns, expected);
 }
 
@@ -507,20 +699,20 @@ fn column_order_persists() {
 fn a_column_can_be_hidden_and_a_hidden_one_shown() {
     let mut harness = list(three_rows());
 
-    harness.get_by_label("Seeds").click_secondary();
+    harness.get_by_label("Ratio").click_secondary();
     harness.run();
-    harness.get_by_label("Hide Seeds").click();
+    harness.get_by_label("Hide Ratio").click();
     harness.run();
     let hidden = column_names(&harness.state().actions);
 
     harness.get_by_label("Status").click_secondary();
     harness.run();
-    harness.get_by_label("Show Category").click();
+    harness.get_by_label("Show Seeds").click();
     harness.run();
     let shown = column_names(&harness.state().actions);
 
-    assert!(!hidden.contains(&Column::Seeds));
-    assert_eq!(shown.last(), Some(&Column::Category));
+    assert!(!hidden.contains(&Column::Ratio));
+    assert_eq!(shown.last(), Some(&Column::Seeds));
 }
 
 #[test]
@@ -536,13 +728,13 @@ fn the_name_column_cannot_be_hidden() {
 #[test]
 fn a_shown_column_appears_in_the_list() {
     let mut vm = three_rows();
-    vm.columns.push(Column::Category);
+    vm.columns.push(Column::Seeds);
     vm.columns.push(Column::SavePath);
     let mut harness = list(vm);
 
     harness.run();
 
-    harness.get_by_label("Category");
+    harness.get_by_label("Seeds");
     harness.get_by_label("Save path");
 }
 
@@ -578,6 +770,7 @@ fn sort_orders_numbers_numerically() {
     let ascending = Sort {
         column: Column::Size,
         descending: false,
+        manual: false,
     };
 
     ui::list::sort(&mut rows, ascending);
@@ -607,6 +800,7 @@ fn sort_by_name_ignores_case() {
         Sort {
             column: Column::Name,
             descending: false,
+            manual: false,
         },
     );
 
@@ -627,6 +821,7 @@ fn sort_keeps_the_order_of_equal_rows_in_both_directions() {
         Sort {
             column: Column::Size,
             descending: true,
+            manual: false,
         },
     );
 
@@ -651,6 +846,7 @@ fn sort_puts_an_unknown_eta_last() {
         Sort {
             column: Column::Eta,
             descending: false,
+            manual: false,
         },
     );
 
@@ -663,6 +859,7 @@ fn the_list_follows_the_sort_in_the_view_model() {
     vm.sort = Sort {
         column: Column::Size,
         descending: false,
+        manual: false,
     };
 
     assert_eq!(names(&vm.visible()), ["small", "big"]);
@@ -701,18 +898,4 @@ fn a_status_shows_its_words_and_the_percent_done() {
     assert_eq!(harness.get_all_by_label("Downloading").count(), 2);
     harness.get_by_label("Stopped");
     assert_eq!(harness.get_all_by_label("40%").count(), 3);
-}
-
-#[test]
-fn the_status_bar_toggles_the_alternative_limits_and_the_log() {
-    let mut harness = list(three_rows());
-
-    harness.get_by_label("Alternative speed limits").click();
-    harness.get_by_label("Log").click();
-    harness.run();
-
-    assert_eq!(
-        harness.state().actions,
-        [Action::SetAltLimits(true), Action::ToggleLog]
-    );
 }

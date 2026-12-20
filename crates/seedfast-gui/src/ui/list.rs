@@ -1,11 +1,11 @@
-//! The torrents as a table, the row menu and the bar of speeds below.
+//! The torrents as a table and the row menu.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use egui::{
-    Align, Frame, Id, Label, Layout, Margin, Modifiers, PopupCloseBehavior, Response, RichText,
-    Sense, Ui, Vec2,
+    Align, Frame, Id, Key, Label, Layout, Margin, Modifiers, PopupCloseBehavior, Response,
+    RichText, Sense, Stroke, Ui, Vec2,
 };
 use egui_extras::{Column as TableColumn, TableBuilder};
 use jiff::Timestamp;
@@ -14,19 +14,19 @@ use seedfast_core::model::{CategoryNode, Torrent};
 
 use super::format;
 use super::menu::{self, Tone};
-use super::widgets::{
-    BadgeSize, empty_state, icon_button, inline_field, progress_bar, status_badge, toggle,
-};
-use super::{Action, FolderPurpose, ViewModel};
+use super::widgets::{empty_state, inline_field, progress_bar};
+use super::{Action, DraggedTorrents, FolderPurpose, ViewModel};
 use crate::backend::Op;
 use crate::gui_state::{Column, Sort};
-use crate::icons::Icon;
+use crate::icons::{Icon, state_icon};
 use crate::snapshot::Snapshot;
 use crate::theme::{self, Palette, radius, size, space};
 
 const HEADER_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = size::SIDEBAR_ROW_HEIGHT;
 const PERCENT_WIDTH: f32 = 36.0;
+const BAR_WIDTH: f32 = 72.0;
+const STATE_ICON: f32 = 14.0;
 const MENU_WIDTH: f32 = 220.0;
 const NEW_TAG_WIDTH: f32 = 180.0;
 const ARROW: f32 = 12.0;
@@ -34,8 +34,6 @@ const ARROW: f32 = 12.0;
 pub const EMPTY_TITLE: &str = "No torrents";
 pub const NO_MATCH_TITLE: &str = "No matching torrents";
 pub const ADD: &str = "Add Torrent…";
-pub const ALT_LIMITS: &str = "Alternative speed limits";
-pub const LOG: &str = "Log";
 
 #[must_use]
 pub fn show(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
@@ -44,7 +42,6 @@ pub fn show(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
     let Some(snapshot) = vm.snapshot.as_deref() else {
         return actions;
     };
-    status_bar(ui, snapshot, &palette, &mut actions);
     let rows = vm.visible();
     if snapshot.torrents.is_empty() {
         if empty_state(
@@ -121,7 +118,7 @@ fn title(column: Column) -> &'static str {
         Column::Peers => "Peers",
         Column::DownSpeed => "Down",
         Column::UpSpeed => "Up",
-        Column::Eta => "ETA",
+        Column::Eta => "Time Left",
         Column::Ratio => "Ratio",
         Column::Category => "Category",
         Column::Tags => "Tags",
@@ -165,9 +162,9 @@ fn spec(column: Column) -> TableColumn {
     match column {
         Column::Name => TableColumn::remainder().at_least(140.0),
         Column::Progress => TableColumn::initial(110.0).at_least(80.0),
-        Column::Status => TableColumn::initial(130.0).at_least(80.0),
+        Column::Status => TableColumn::initial(140.0).at_least(96.0),
         Column::Seeds | Column::Peers | Column::Ratio => TableColumn::initial(56.0).at_least(44.0),
-        Column::Size | Column::Eta => TableColumn::initial(72.0).at_least(48.0),
+        Column::Size | Column::Eta => TableColumn::initial(80.0).at_least(48.0),
         Column::DownSpeed | Column::UpSpeed | Column::Downloaded | Column::Uploaded => {
             TableColumn::initial(84.0).at_least(56.0)
         }
@@ -198,9 +195,11 @@ fn table(
     ui.scope(|ui| {
         ui.style_mut().interaction.selectable_labels = false;
         ui.spacing_mut().item_spacing.x = space::S;
+        // The column edges show only under the pointer, where they resize.
+        ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
         let mut builder = TableBuilder::new(ui)
             .id_salt(("seedfast-list", columns))
-            .sense(Sense::click())
+            .sense(Sense::click_and_drag())
             .resizable(true)
             .auto_shrink([false, false])
             .cell_layout(Layout::left_to_right(Align::Center));
@@ -209,8 +208,11 @@ fn table(
         }
         builder
             .header(HEADER_HEIGHT, |mut header| {
-                for column in columns {
-                    let (_, response) = header.col(|ui| header_cell(ui, vm, *column, palette));
+                for (at, column) in columns.iter().enumerate() {
+                    let (_, response) = header.col(|ui| {
+                        lead(ui, at);
+                        header_cell(ui, vm, *column, palette);
+                    });
                     if let Some(hint) = hint(*column) {
                         response.clone().on_hover_text(hint);
                     }
@@ -221,20 +223,76 @@ fn table(
                 body.rows(ROW_HEIGHT, rows.len(), |mut row| {
                     let torrent = rows[row.index()];
                     row.set_selected(vm.selection.contains(&torrent.hash));
-                    for column in columns {
-                        row.col(|ui| cell(ui, torrent, *column, palette));
+                    for (at, column) in columns.iter().enumerate() {
+                        row.col(|ui| {
+                            lead(ui, at);
+                            cell(ui, torrent, *column, palette);
+                        });
                     }
                     let response = row.response();
                     row_input(&response, vm, &order, &torrent.hash, actions);
+                    row_drag(&response, vm, &order, &torrent.hash, palette, actions);
                     row_menu(&response, vm, snapshot, &torrent.hash, palette, actions);
                 });
             });
     });
-    if let [hash] = vm.selection.iter().collect::<Vec<_>>().as_slice()
-        && ui.input(|input| input.key_pressed(egui::Key::Enter))
-        && ui.memory(|memory| memory.focused().is_none())
-    {
-        actions.push(Action::ShowDetail((*hash).clone()));
+    keys(ui, vm, &order, actions);
+}
+
+/// Keeps the first column off the edge of the list.
+fn lead(ui: &mut Ui, column: usize) {
+    if column == 0 {
+        ui.add_space(space::M);
+    }
+}
+
+/// The keys the list answers while nothing is open over it: Enter shows
+/// the torrent, Space starts or stops, Delete asks to delete, the arrows
+/// move the selection.
+fn keys(ui: &Ui, vm: &ViewModel, order: &[&str], actions: &mut Vec<Action>) {
+    let covered =
+        vm.detail.is_some() || vm.add.is_some() || vm.deleting.is_some() || vm.settings.is_some();
+    if covered || ui.memory(|memory| memory.focused().is_some()) {
+        return;
+    }
+    let pressed = |key: Key| ui.input(|input| input.key_pressed(key));
+    let step = i32::from(pressed(Key::ArrowDown)) - i32::from(pressed(Key::ArrowUp));
+    if step != 0 && !order.is_empty() {
+        let anchor = ui.data(|data| data.get_temp::<String>(anchor_id()));
+        let at = anchor
+            .as_deref()
+            .filter(|hash| vm.selection.contains(*hash))
+            .or_else(|| vm.selection.iter().next().map(String::as_str))
+            .and_then(|hash| order.iter().position(|h| *h == hash));
+        let next = match at {
+            Some(at) if step > 0 => (at + 1).min(order.len() - 1),
+            Some(at) => at.saturating_sub(1),
+            None => 0,
+        };
+        let hash = order[next].to_owned();
+        ui.data_mut(|data| data.insert_temp(anchor_id(), hash.clone()));
+        actions.push(Action::SetSelection(BTreeSet::from([hash])));
+        return;
+    }
+    let chosen: Vec<String> = order
+        .iter()
+        .filter(|hash| vm.selection.contains(**hash))
+        .map(|hash| (*hash).to_owned())
+        .collect();
+    let Some(first) = chosen.first().and_then(|hash| vm.torrent(hash)) else {
+        return;
+    };
+    if pressed(Key::Enter) && chosen.len() == 1 {
+        actions.push(Action::ShowDetail(first.hash.clone()));
+    } else if pressed(Key::Space) {
+        let op = if first.state.is_stopped() {
+            Op::Start(chosen)
+        } else {
+            Op::Stop(chosen)
+        };
+        actions.push(Action::Op(op));
+    } else if pressed(Key::Delete) {
+        actions.push(Action::AskDelete(chosen));
     }
 }
 
@@ -247,11 +305,16 @@ fn header_cell(ui: &mut Ui, vm: &ViewModel, column: Column, palette: &Palette) {
     };
     ui.with_layout(layout, |ui| {
         ui.spacing_mut().item_spacing.x = space::XS;
-        let sorted = (vm.sort.column == column).then_some(vm.sort.descending);
+        let sorted = (!vm.sort.manual && vm.sort.column == column).then_some(vm.sort.descending);
+        let ink = if sorted.is_some() {
+            palette.text
+        } else {
+            palette.dim
+        };
         let label = Label::new(
             RichText::new(title(column))
-                .font(theme::headline())
-                .color(palette.text),
+                .font(theme::subheadline())
+                .color(ink),
         )
         .truncate();
         let arrow = |ui: &mut Ui| {
@@ -370,12 +433,19 @@ fn cell_content(ui: &mut Ui, t: &Torrent, column: Column, palette: &Palette) {
     let secondary = palette.secondary;
     match column {
         Column::Name => {
-            text(ui, &t.name, palette.text).on_hover_text(&t.name);
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let tint = theme::tone(palette, theme::state_tone(t.state));
+            ui.add(state_icon(t.state).image(tint, STATE_ICON))
+                .on_hover_text(t.state.label());
+            let ink = if t.state.is_stopped() {
+                palette.secondary
+            } else {
+                palette.text
+            };
+            text(ui, &t.name, ink).on_hover_text(&t.name);
         }
         Column::Progress => progress_cell(ui, t, palette),
-        Column::Status => {
-            status_badge(ui, t.state, BadgeSize::Regular);
-        }
+        Column::Status => status_cell(ui, t, palette),
         Column::Size => {
             let shown = if t.has_metadata {
                 format::bytes(t.size)
@@ -397,11 +467,7 @@ fn cell_content(ui: &mut Ui, t: &Torrent, column: Column, palette: &Palette) {
             text(ui, &rate(t.upspeed), secondary);
         }
         Column::Eta => {
-            text(
-                ui,
-                &t.eta.map_or_else(|| "-".to_owned(), format::eta),
-                secondary,
-            );
+            text(ui, &t.eta.map_or_else(String::new, format::eta), secondary);
         }
         Column::Ratio => {
             text(ui, &format!("{:.2}", t.ratio), secondary);
@@ -443,7 +509,7 @@ fn text(ui: &mut Ui, text: &str, color: egui::Color32) -> Response {
 
 fn rate(bytes_per_second: u64) -> String {
     if bytes_per_second == 0 {
-        "-".to_owned()
+        String::new()
     } else {
         format::speed(bytes_per_second)
     }
@@ -469,6 +535,78 @@ fn progress_cell(ui: &mut Ui, t: &Torrent, palette: &Palette) {
     });
 }
 
+/// The state in words once the data is whole or something is wrong, the
+/// bar and the percent until then.
+#[allow(clippy::cast_possible_truncation)] // a fraction of one
+fn status_cell(ui: &mut Ui, t: &Torrent, palette: &Palette) {
+    if t.state.is_errored() {
+        text(ui, t.state.label(), palette.danger);
+    } else if t.progress < 1.0 {
+        let fraction = t.progress.clamp(0.0, 1.0);
+        ui.spacing_mut().item_spacing.x = space::S;
+        ui.allocate_ui_with_layout(
+            Vec2::new(BAR_WIDTH, ui.available_height()),
+            Layout::left_to_right(Align::Center),
+            |ui| progress_bar(ui, t.state.label(), Some(fraction as f32)),
+        );
+        text(
+            ui,
+            &format!("{:.0}%", (fraction * 100.0).floor()),
+            palette.secondary,
+        );
+    } else {
+        text(ui, t.state.label(), palette.secondary);
+    }
+}
+
+/// Carries the row, or the whole selection when the row is part of it, and
+/// marks where it would land among the other rows.
+fn row_drag(
+    response: &Response,
+    vm: &ViewModel,
+    order: &[&str],
+    hash: &str,
+    palette: &Palette,
+    actions: &mut Vec<Action>,
+) {
+    if response.drag_started() {
+        let hashes = if vm.selection.contains(hash) {
+            order
+                .iter()
+                .filter(|h| vm.selection.contains(**h))
+                .map(|h| (*h).to_owned())
+                .collect()
+        } else {
+            vec![hash.to_owned()]
+        };
+        response.dnd_set_drag_payload(DraggedTorrents(hashes));
+    }
+    let Some(dragged) = response.dnd_hover_payload::<DraggedTorrents>() else {
+        return;
+    };
+    if dragged.0.iter().any(|h| h == hash) {
+        return;
+    }
+    let rect = response.rect;
+    let after = response
+        .ctx
+        .pointer_interact_pos()
+        .is_some_and(|pos| pos.y > rect.center().y);
+    let y = if after { rect.bottom() } else { rect.top() };
+    response.ctx.layer_painter(response.layer_id).hline(
+        rect.x_range(),
+        y,
+        Stroke::new(2.0, palette.accent),
+    );
+    if response.dnd_release_payload::<DraggedTorrents>().is_some() {
+        actions.push(Action::Reorder {
+            hashes: dragged.0.clone(),
+            target: hash.to_owned(),
+            after,
+        });
+    }
+}
+
 fn anchor_id() -> Id {
     Id::new("seedfast-list-anchor")
 }
@@ -480,10 +618,6 @@ fn row_input(
     hash: &str,
     actions: &mut Vec<Action>,
 ) {
-    if response.double_clicked() {
-        actions.push(Action::ShowDetail(hash.to_owned()));
-        return;
-    }
     if response.secondary_clicked() && !vm.selection.contains(hash) {
         actions.push(Action::SetSelection(BTreeSet::from([hash.to_owned()])));
         return;
@@ -494,15 +628,19 @@ fn row_input(
     let ctx = &response.ctx;
     let modifiers = ctx.input(|input| input.modifiers);
     let anchor = ctx.data(|data| data.get_temp::<String>(anchor_id()));
-    let next = next_selection(&vm.selection, order, anchor.as_deref(), hash, modifiers);
     if !modifiers.shift {
         ctx.data_mut(|data| data.insert_temp(anchor_id(), hash.to_owned()));
     }
-    actions.push(Action::SetSelection(next));
+    if modifiers.command || modifiers.shift {
+        let next = next_selection(&vm.selection, order, anchor.as_deref(), hash, modifiers);
+        actions.push(Action::SetSelection(next));
+    } else {
+        actions.push(Action::ShowDetail(hash.to_owned()));
+    }
 }
 
-/// The selection after a click on `clicked`: Ctrl toggles it, Shift takes
-/// the rows from `anchor` to it, a plain click takes it alone.
+/// The selection after a click on `clicked` with a modifier: Ctrl toggles
+/// it, Shift takes the rows from `anchor` to it.
 fn next_selection(
     selection: &BTreeSet<String>,
     order: &[&str],
@@ -721,48 +859,4 @@ fn flatten<'a>(nodes: &'a [CategoryNode], out: &mut Vec<&'a str>) {
         out.push(&node.path);
         flatten(&node.children, out);
     }
-}
-
-fn status_bar(ui: &mut Ui, snapshot: &Snapshot, palette: &Palette, actions: &mut Vec<Action>) {
-    let server = &snapshot.server;
-    egui::Panel::bottom("seedfast-status")
-        .show_separator_line(true)
-        .frame(
-            Frame::new()
-                .fill(palette.window)
-                .inner_margin(Margin::symmetric(12, 6)),
-        )
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::S;
-                let mut alt = server.use_alt_speed_limits;
-                if toggle(ui, &mut alt, ALT_LIMITS).changed() {
-                    actions.push(Action::SetAltLimits(alt));
-                }
-                ui.label(
-                    RichText::new("Alternative limits")
-                        .font(theme::callout())
-                        .color(palette.secondary),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, Icon::ScrollText, LOG).clicked() {
-                        actions.push(Action::ToggleLog);
-                    }
-                    speed(ui, palette, Icon::ArrowUp, server.up_info_speed);
-                    speed(ui, palette, Icon::ArrowDown, server.dl_info_speed);
-                });
-            });
-        });
-}
-
-fn speed(ui: &mut Ui, palette: &Palette, icon: Icon, bytes_per_second: u64) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::XS;
-        ui.add(icon.image(palette.secondary, size::ICON));
-        ui.label(
-            RichText::new(format::speed(bytes_per_second))
-                .font(theme::callout())
-                .color(palette.text),
-        );
-    });
 }

@@ -27,7 +27,7 @@ pub use button::{
     ButtonKind, button_with_icon, destructive_button, primary_button, secondary_button,
 };
 pub use chip::chip;
-pub use dialog::dialog;
+pub use dialog::{DialogFrame, dialog, dialog_with_header, header_row};
 pub use empty_state::empty_state;
 pub use icon_button::icon_button;
 pub use inline_error::inline_error;
@@ -36,7 +36,7 @@ pub use progress_bar::progress_bar;
 pub use segmented::segmented;
 pub use setting_row::setting_row;
 pub use sheet::{PrimaryKind, SheetAction, SheetButtons, sheet, sheet_with_header};
-pub use sidebar_row::{SidebarRow, sidebar_row};
+pub use sidebar_row::{SidebarRow, fold_clicked, sidebar_row};
 pub use status_badge::{BadgeSize, status_badge};
 pub use switch::{switch, toggle};
 pub use text_area::text_area;

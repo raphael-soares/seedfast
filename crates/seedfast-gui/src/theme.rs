@@ -369,7 +369,7 @@ pub mod radius {
 pub mod size {
     pub const WINDOW_MARGIN: f32 = 20.0;
     pub const CONTROL_HEIGHT: f32 = 28.0;
-    pub const SIDEBAR_ROW_HEIGHT: f32 = 32.0;
+    pub const SIDEBAR_ROW_HEIGHT: f32 = 30.0;
     pub const LIST_ROW_HEIGHT: f32 = 44.0;
     pub const SIDEBAR_DEFAULT: f32 = 240.0;
     pub const SIDEBAR_MIN: f32 = 200.0;

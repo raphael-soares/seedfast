@@ -1,7 +1,7 @@
 //! The app that outlives its window: it owns the backend and the state the
 //! screens show, and applies the actions they emit.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -12,13 +12,13 @@ use seedfast_core::alerts::Alert;
 use seedfast_core::config::Config;
 use seedfast_core::engine::{AddRequest, AddSource};
 use seedfast_core::magnet::{display_name_of_magnet, info_hash_of_magnet};
-use seedfast_core::model::Filter;
+use seedfast_core::model::{CategoryNode, Filter};
 use seedfast_core::paths::Paths;
 use seedfast_core::secret::{Secrets, secrets_from_env};
 use seedfast_core::torrent_file::info_hash_of_file;
 
 use crate::backend::{Backend, Command, Event, Op};
-use crate::gui_state::GuiState;
+use crate::gui_state::{Column, GuiState};
 use crate::instance::{Inbox, Request};
 use crate::notify::Notifier;
 use crate::snapshot::Snapshot;
@@ -61,10 +61,33 @@ enum CloseIntent {
     Quit,
 }
 
+/// How long the note about a change offers to undo it.
+const TOAST_TIME: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+struct Toast {
+    text: String,
+    undo: Vec<Op>,
+    until: Instant,
+}
+
+impl Toast {
+    fn new(text: String, undo: Vec<Op>) -> Self {
+        Self {
+            text,
+            undo,
+            until: Instant::now() + TOAST_TIME,
+        }
+    }
+}
+
 #[derive(Debug)]
 #[expect(clippy::struct_excessive_bools, reason = "independent window flags")]
 pub struct App {
     backend: Backend,
+    /// The order the rows were dragged into, shared with each frame.
+    order: Arc<[String]>,
+    toast: Option<Toast>,
     inbox: Inbox,
     gui: GuiState,
     gui_dirty_since: Option<Instant>,
@@ -129,6 +152,8 @@ impl App {
             backend,
             inbox,
             geometry: gui.window.into(),
+            order: gui.order.as_slice().into(),
+            toast: None,
             gui,
             gui_dirty_since: None,
             themes: Themes::load(&paths.themes_dir()),
@@ -190,6 +215,8 @@ impl App {
             selection: self.selection.clone(),
             columns: self.gui.columns.clone(),
             sort: self.gui.sort,
+            order: self.order.clone(),
+            toast: self.toast.as_ref().map(|toast| toast.text.clone()),
             add: self.add.clone(),
             deleting: self.deleting.clone(),
             detail: self.detail.clone(),
@@ -412,6 +439,14 @@ impl App {
         if !std::mem::replace(&mut self.title_set, true) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(TITLE.to_owned()));
         }
+        if let Some(toast) = &self.toast {
+            let left = toast.until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.toast = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
         let actions = ui::root(ui, &self.view_model());
         // An action changes what the next frame draws; without this the
         // window shows the old state until the next input.
@@ -449,8 +484,24 @@ impl App {
         match action {
             Action::Op(op) => {
                 self.error = None;
-                self.backend.send(Command::Run(op));
+                if let Some(toast) = self.undoable(&op) {
+                    self.toast = Some(toast);
+                }
+                self.run(op);
             }
+            Action::Undo => {
+                if let Some(toast) = self.toast.take() {
+                    for op in toast.undo {
+                        self.run(op);
+                    }
+                }
+            }
+            Action::Reorder {
+                hashes,
+                target,
+                after,
+            } => self.reorder(hashes, &target, after),
+            Action::MoveCategory { from, parent } => self.move_category(from, &parent),
             Action::HideWindow => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
@@ -465,16 +516,7 @@ impl App {
             Action::SelectFilter(filter) => self.filter = filter,
             Action::Search(text) => self.search = text,
             Action::SetSelection(selection) => self.selection = selection,
-            Action::SortBy(column) => {
-                let sort = &mut self.gui.sort;
-                if sort.column == column {
-                    sort.descending = !sort.descending;
-                } else {
-                    sort.column = column;
-                    sort.descending = false;
-                }
-                self.mark_gui_dirty();
-            }
+            Action::SortBy(column) => self.sort_by(column),
             Action::SetColumns(columns) => {
                 self.gui.columns = columns;
                 self.mark_gui_dirty();
@@ -485,19 +527,7 @@ impl App {
             Action::Add(action) => self.apply_add(action),
             Action::AskDelete(hashes) => self.deleting = Some(hashes),
             Action::CancelDelete => self.deleting = None,
-            Action::ConfirmDelete { with_files } => {
-                if let Some(hashes) = self.deleting.take() {
-                    if self
-                        .detail
-                        .as_ref()
-                        .is_some_and(|detail| hashes.contains(&detail.hash))
-                    {
-                        self.close_detail();
-                    }
-                    self.backend
-                        .send(Command::Run(Op::Delete { hashes, with_files }));
-                }
-            }
+            Action::ConfirmDelete { with_files } => self.confirm_delete(with_files),
             Action::PickFolder(purpose) => self.backend.send(Command::PickFolder(purpose)),
             Action::OpenFolder(path) => self.backend.send(Command::OpenFolder(path)),
             Action::ShowDetail(hash) => {
@@ -505,7 +535,7 @@ impl App {
                 self.selection = BTreeSet::from([hash.clone()]);
                 self.detail = Some(DetailView {
                     hash,
-                    tab: ui::DetailTab::default(),
+                    tab: self.detail.as_ref().map(|d| d.tab).unwrap_or_default(),
                     data: None,
                 });
             }
@@ -541,6 +571,149 @@ impl App {
             }
             Action::RemoveCategory(name) => self.backend.send(Command::RemoveCategory(name)),
         }
+    }
+
+    fn sort_by(&mut self, column: Column) {
+        let sort = &mut self.gui.sort;
+        if !std::mem::take(&mut sort.manual) && sort.column == column {
+            sort.descending = !sort.descending;
+        } else {
+            sort.column = column;
+            sort.descending = false;
+        }
+        self.mark_gui_dirty();
+    }
+
+    fn confirm_delete(&mut self, with_files: bool) {
+        let Some(hashes) = self.deleting.take() else {
+            return;
+        };
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| hashes.contains(&detail.hash))
+        {
+            self.close_detail();
+        }
+        self.run(Op::Delete { hashes, with_files });
+    }
+
+    fn run(&mut self, op: Op) {
+        if let Op::RenameCategory { from, to } = &op
+            && let Filter::Category(path) = &mut self.filter
+            && let Some(rest) = path.strip_prefix(from.as_str())
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            *path = format!("{to}{rest}");
+        }
+        self.backend.send(Command::Run(op));
+    }
+
+    /// The note and the way back for a change a drop or a menu makes; `None`
+    /// when the change is not one of those or changes nothing.
+    fn undoable(&self, op: &Op) -> Option<Toast> {
+        let torrents = &self.snapshot.as_deref()?.torrents;
+        let (text, undo) = match op {
+            Op::SetCategory { hashes, category } => {
+                let mut before: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+                for t in torrents {
+                    if hashes.contains(&t.hash) && t.category != *category {
+                        before.entry(&t.category).or_default().push(t.hash.clone());
+                    }
+                }
+                let place = if category.is_empty() {
+                    ui::sidebar::UNCATEGORIZED
+                } else {
+                    category
+                };
+                let text = match before.values().map(Vec::len).sum::<usize>() {
+                    0 => return None,
+                    1 => format!("Moved to {place}"),
+                    count => format!("{count} torrents moved to {place}"),
+                };
+                let undo = before
+                    .into_iter()
+                    .map(|(category, hashes)| Op::SetCategory {
+                        hashes,
+                        category: category.to_owned(),
+                    })
+                    .collect();
+                (text, undo)
+            }
+            Op::AddTags { hashes, tags } => {
+                let mut undo = Vec::new();
+                for tag in tags {
+                    let lacking: Vec<String> = torrents
+                        .iter()
+                        .filter(|t| hashes.contains(&t.hash) && !t.tags.contains(tag))
+                        .map(|t| t.hash.clone())
+                        .collect();
+                    if !lacking.is_empty() {
+                        undo.push(Op::RemoveTags {
+                            hashes: lacking,
+                            tags: BTreeSet::from([tag.clone()]),
+                        });
+                    }
+                }
+                if undo.is_empty() {
+                    return None;
+                }
+                let names: Vec<&str> = tags.iter().map(String::as_str).collect();
+                (format!("Tagged {}", names.join(", ")), undo)
+            }
+            _ => return None,
+        };
+        Some(Toast::new(text, undo))
+    }
+
+    /// Puts `hashes` before or after `target` in the order every torrent
+    /// shows in, and keeps that order.
+    fn reorder(&mut self, hashes: Vec<String>, target: &str, after: bool) {
+        let all = ViewModel {
+            snapshot: self.snapshot.clone(),
+            sort: self.gui.sort,
+            order: self.order.clone(),
+            ..ViewModel::default()
+        };
+        let mut order: Vec<String> = all
+            .visible()
+            .iter()
+            .filter(|t| !hashes.contains(&t.hash))
+            .map(|t| t.hash.clone())
+            .collect();
+        let Some(at) = order.iter().position(|hash| hash == target) else {
+            return;
+        };
+        let at = at + usize::from(after);
+        order.splice(at..at, hashes);
+        self.gui.sort.manual = true;
+        self.order = order.as_slice().into();
+        self.gui.order = order;
+        self.mark_gui_dirty();
+    }
+
+    fn move_category(&mut self, from: String, parent: &str) {
+        let leaf = from.rsplit('/').next().unwrap_or(&from).to_owned();
+        let (to, place) = if parent.is_empty() {
+            (leaf.clone(), "the top level")
+        } else {
+            (format!("{parent}/{leaf}"), parent)
+        };
+        let taken = self
+            .snapshot
+            .as_deref()
+            .is_some_and(|snapshot| known(&snapshot.categories, &to));
+        if taken {
+            self.error = Some(format!("{place} already has a category named {leaf}."));
+            return;
+        }
+        self.error = None;
+        let back = Op::RenameCategory {
+            from: to.clone(),
+            to: from.clone(),
+        };
+        self.toast = Some(Toast::new(format!("Moved {leaf} to {place}"), vec![back]));
+        self.run(Op::RenameCategory { from, to });
     }
 
     fn close_detail(&mut self) {
@@ -751,6 +924,12 @@ pub fn check_source(source: &AddSource, snapshot: Option<&Snapshot>) -> SourceCh
     }
 }
 
+fn known(nodes: &[CategoryNode], path: &str) -> bool {
+    nodes
+        .iter()
+        .any(|node| node.path == path || known(&node.children, path))
+}
+
 fn alert_line(alert: &Alert) -> (LogLevel, String) {
     match alert {
         Alert::Finished { name, .. } => (LogLevel::Info, format!("{name} finished downloading")),
@@ -881,6 +1060,153 @@ mod tests {
         let vm = app.view_model();
         assert_eq!(vm.engine_failed.as_deref(), Some("port in use"));
         assert_eq!(vm.config, Some(config));
+    }
+
+    fn in_category(hash: &str, category: &str) -> Torrent {
+        Torrent {
+            hash: hash.into(),
+            name: hash.into(),
+            category: category.into(),
+            ..Torrent::default()
+        }
+    }
+
+    fn with_torrents(root: &std::path::Path, torrents: Vec<Torrent>) -> App {
+        let mut app = app(root);
+        let snapshot = Snapshot::of(torrents, [], ServerState::default());
+        app.snapshot = Some(Arc::new(snapshot));
+        app
+    }
+
+    fn shown(app: &App) -> Vec<String> {
+        let vm = app.view_model();
+        vm.visible().iter().map(|t| t.hash.clone()).collect()
+    }
+
+    #[test]
+    fn a_dragged_row_keeps_its_place_until_a_column_sorts_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let torrents = ["aa", "bb", "cc"].map(|hash| in_category(hash, ""));
+        let mut app = with_torrents(dir.path(), torrents.to_vec());
+        let ctx = egui::Context::default();
+
+        app.apply(
+            Action::Reorder {
+                hashes: vec!["aa".into()],
+                target: "cc".into(),
+                after: true,
+            },
+            &ctx,
+        );
+        assert_eq!(shown(&app), ["bb", "cc", "aa"]);
+        assert_eq!(app.gui.order, ["bb", "cc", "aa"]);
+
+        app.apply(Action::SortBy(Column::Name), &ctx);
+        assert_eq!(shown(&app), ["aa", "bb", "cc"]);
+    }
+
+    #[test]
+    fn a_new_category_offers_the_way_back_to_each_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let torrents = vec![
+            in_category("aa", "Books"),
+            in_category("bb", ""),
+            in_category("cc", "Games"),
+        ];
+        let app = with_torrents(dir.path(), torrents);
+        let hashes: Vec<String> = ["aa", "bb", "cc"].map(String::from).to_vec();
+
+        let toast = app
+            .undoable(&Op::SetCategory {
+                hashes: hashes.clone(),
+                category: "Games".into(),
+            })
+            .unwrap();
+
+        assert_eq!(toast.text, "2 torrents moved to Games");
+        assert_eq!(
+            toast.undo,
+            [
+                Op::SetCategory {
+                    hashes: vec!["bb".into()],
+                    category: String::new()
+                },
+                Op::SetCategory {
+                    hashes: vec!["aa".into()],
+                    category: "Books".into()
+                },
+            ]
+        );
+        let unchanged = Op::SetCategory {
+            hashes: vec!["cc".into()],
+            category: "Games".into(),
+        };
+        assert!(app.undoable(&unchanged).is_none());
+    }
+
+    #[test]
+    fn undoing_a_tag_takes_it_only_from_the_torrents_that_lacked_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let tagged = Torrent {
+            tags: vec!["library".into()],
+            ..in_category("aa", "")
+        };
+        let app = with_torrents(dir.path(), vec![tagged, in_category("bb", "")]);
+
+        let toast = app
+            .undoable(&Op::AddTags {
+                hashes: vec!["aa".into(), "bb".into()],
+                tags: BTreeSet::from(["library".to_owned()]),
+            })
+            .unwrap();
+
+        assert_eq!(
+            toast.undo,
+            [Op::RemoveTags {
+                hashes: vec!["bb".into()],
+                tags: BTreeSet::from(["library".to_owned()])
+            }]
+        );
+    }
+
+    #[test]
+    fn moving_a_category_follows_it_with_the_filter_and_refuses_a_taken_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let torrents = vec![
+            in_category("aa", "ROMs/PSP"),
+            in_category("bb", "Games"),
+            in_category("cc", "Games/PSP"),
+        ];
+        let mut app = with_torrents(dir.path(), torrents);
+        let ctx = egui::Context::default();
+        app.filter = Filter::Category("ROMs/PSP".into());
+
+        app.apply(
+            Action::MoveCategory {
+                from: "ROMs".into(),
+                parent: "Games".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.filter, Filter::Category("Games/ROMs/PSP".into()));
+        assert_eq!(
+            app.view_model().toast.as_deref(),
+            Some("Moved ROMs to Games")
+        );
+
+        app.toast = None;
+        app.apply(
+            Action::MoveCategory {
+                from: "Games/ROMs/PSP".into(),
+                parent: "Games".into(),
+            },
+            &ctx,
+        );
+        assert!(app.toast.is_none());
+        assert_eq!(
+            app.error.as_deref(),
+            Some("Games already has a category named PSP.")
+        );
     }
 
     #[test]

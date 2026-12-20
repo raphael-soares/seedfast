@@ -5,6 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{Frame, harness, torrent, view_model};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use seedfast_core::engine::{FileEntry, Peer};
@@ -12,7 +13,7 @@ use seedfast_core::model::State;
 use seedfast_gui::backend::Op;
 use seedfast_gui::snapshot::DetailData;
 use seedfast_gui::ui::detail::{downsample, show};
-use seedfast_gui::ui::{Action, DetailTab, DetailView};
+use seedfast_gui::ui::{Action, DetailTab, DetailView, FolderPurpose, ViewModel};
 
 const HASH: &str = "aaaa";
 
@@ -26,23 +27,43 @@ fn file(index: usize, path: &str, wanted: bool) -> FileEntry {
     }
 }
 
-fn open(tab: DetailTab, data: Option<DetailData>, state: State) -> Harness<'static, Frame> {
-    let mut vm = view_model(vec![torrent(HASH, "Ubuntu", state)], &[]);
+fn detail_data(hash: &str) -> DetailData {
+    DetailData {
+        hash: hash.into(),
+        ..DetailData::default()
+    }
+}
+
+fn show_detail(
+    mut vm: ViewModel,
+    hash: &str,
+    tab: DetailTab,
+    data: Option<DetailData>,
+) -> Harness<'static, Frame> {
     vm.detail = Some(DetailView {
-        hash: HASH.into(),
+        hash: hash.into(),
         tab,
-        data: data.map(Arc::new),
+        data: Some(Arc::new(data.unwrap_or_else(|| detail_data(hash)))),
     });
     harness(vm, |ui, vm| show(ui, vm, vm.detail.as_ref().unwrap()))
 }
 
+fn open(tab: DetailTab, data: Option<DetailData>, state: State) -> Harness<'static, Frame> {
+    let vm = view_model(vec![torrent(HASH, "Ubuntu", state)], &[]);
+    show_detail(vm, HASH, tab, data)
+}
+
 fn with_files(files: Vec<FileEntry>) -> Harness<'static, Frame> {
     let data = DetailData {
-        hash: HASH.into(),
         files,
-        ..DetailData::default()
+        ..detail_data(HASH)
     };
     open(DetailTab::Files, Some(data), State::Downloading)
+}
+
+fn click(harness: &mut Harness<'static, Frame>, label: &str) {
+    harness.get_by_label(label).click();
+    harness.run();
 }
 
 #[test]
@@ -52,8 +73,9 @@ fn skipping_a_file_sends_only_files() {
         file(1, "b.mkv", true),
         file(2, "c.mkv", true),
     ]);
-    harness.get_by_label("Download b.mkv").click();
-    harness.run();
+
+    click(&mut harness, "Download b.mkv");
+
     assert_eq!(
         harness.state().actions,
         [Action::Op(Op::SetOnlyFiles {
@@ -66,8 +88,9 @@ fn skipping_a_file_sends_only_files() {
 #[test]
 fn wanting_a_skipped_file_adds_it_to_the_download() {
     let mut harness = with_files(vec![file(0, "a.mkv", true), file(1, "b.mkv", false)]);
-    harness.get_by_label("Download b.mkv").click();
-    harness.run();
+
+    click(&mut harness, "Download b.mkv");
+
     assert_eq!(
         harness.state().actions,
         [Action::Op(Op::SetOnlyFiles {
@@ -80,32 +103,49 @@ fn wanting_a_skipped_file_adds_it_to_the_download() {
 #[test]
 fn last_wanted_file_cannot_be_skipped() {
     let mut harness = with_files(vec![file(0, "a.mkv", true), file(1, "b.mkv", false)]);
-    harness.get_by_label("Download a.mkv").click();
-    harness.run();
+
+    click(&mut harness, "Download a.mkv");
+
     assert!(harness.state().actions.is_empty());
 }
 
 #[test]
-fn back_returns_to_the_list() {
+fn close_returns_to_the_list() {
     let mut harness = open(DetailTab::General, None, State::Downloading);
-    harness.get_by_label("Back").click();
-    harness.run();
+
+    click(&mut harness, "Close");
+
     assert_eq!(harness.state().actions, [Action::CloseDetail]);
 }
 
 #[test]
 fn escape_returns_to_the_list() {
     let mut harness = open(DetailTab::General, None, State::Downloading);
+
     harness.key_press(egui::Key::Escape);
     harness.run();
+
     assert_eq!(harness.state().actions, [Action::CloseDetail]);
+}
+
+#[test]
+fn escape_is_left_to_the_delete_question_above() {
+    let mut vm = view_model(vec![torrent(HASH, "Ubuntu", State::Downloading)], &[]);
+    vm.deleting = Some(vec![HASH.into()]);
+    let mut harness = show_detail(vm, HASH, DetailTab::General, None);
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+
+    assert!(harness.state().actions.is_empty());
 }
 
 #[test]
 fn tabs_switch() {
     let mut harness = open(DetailTab::General, None, State::Downloading);
-    harness.get_by_label("Peers").click();
-    harness.run();
+
+    click(&mut harness, "Peers");
+
     assert_eq!(
         harness.state().actions,
         [Action::SelectDetailTab(DetailTab::Peers)]
@@ -113,28 +153,34 @@ fn tabs_switch() {
 }
 
 #[test]
-fn missing_torrent_offers_back() {
-    let vm = {
-        let mut vm = view_model(Vec::new(), &[]);
-        vm.detail = Some(DetailView {
-            hash: HASH.into(),
-            tab: DetailTab::General,
-            data: None,
-        });
-        vm
-    };
-    let mut harness = harness(vm, |ui, vm| show(ui, vm, vm.detail.as_ref().unwrap()));
+fn the_options_tab_is_reachable() {
+    let mut harness = open(DetailTab::General, None, State::Downloading);
+
+    click(&mut harness, "Options");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::SelectDetailTab(DetailTab::Options)]
+    );
+}
+
+#[test]
+fn missing_torrent_says_so_and_can_be_closed() {
+    let vm = view_model(Vec::new(), &[]);
+    let mut harness = show_detail(vm, HASH, DetailTab::General, None);
+
     harness.get_by_label("This torrent is no longer in the list");
-    harness.get_by_label("Back").click();
-    harness.run();
+    click(&mut harness, "Close");
+
     assert_eq!(harness.state().actions, [Action::CloseDetail]);
 }
 
 #[test]
 fn a_running_torrent_can_be_stopped() {
     let mut harness = open(DetailTab::General, None, State::Downloading);
-    harness.get_by_label("Stop").click();
-    harness.run();
+
+    click(&mut harness, "Stop");
+
     assert_eq!(
         harness.state().actions,
         [Action::Op(Op::Stop(vec![HASH.into()]))]
@@ -144,8 +190,9 @@ fn a_running_torrent_can_be_stopped() {
 #[test]
 fn a_stopped_torrent_can_be_started() {
     let mut harness = open(DetailTab::General, None, State::StoppedDl);
-    harness.get_by_label("Start").click();
-    harness.run();
+
+    click(&mut harness, "Start");
+
     assert_eq!(
         harness.state().actions,
         [Action::Op(Op::Start(vec![HASH.into()]))]
@@ -153,10 +200,11 @@ fn a_stopped_torrent_can_be_started() {
 }
 
 #[test]
-fn delete_asks_about_this_torrent() {
+fn remove_asks_about_this_torrent() {
     let mut harness = open(DetailTab::General, None, State::Downloading);
-    harness.get_by_label("Delete").click();
-    harness.run();
+
+    click(&mut harness, "Remove");
+
     assert_eq!(
         harness.state().actions,
         [Action::AskDelete(vec![HASH.into()])]
@@ -165,15 +213,14 @@ fn delete_asks_about_this_torrent() {
 
 #[test]
 fn open_folder_opens_the_save_path() {
-    let data = DetailData {
-        hash: HASH.into(),
-        ..DetailData::default()
-    };
-    let mut harness = open(DetailTab::General, Some(data), State::Downloading);
-    harness.get_by_label("Open Folder").scroll_to_me();
-    harness.run();
-    harness.get_by_label("Open Folder").click();
-    harness.run();
+    let mut harness = open(
+        DetailTab::General,
+        Some(detail_data(HASH)),
+        State::Downloading,
+    );
+
+    click(&mut harness, "Open Folder");
+
     assert_eq!(
         harness.state().actions,
         [Action::OpenFolder("/home/ada/Downloads".into())]
@@ -181,28 +228,68 @@ fn open_folder_opens_the_save_path() {
 }
 
 #[test]
+fn a_download_in_progress_shows_time_left_and_the_bar() {
+    let harness = open(
+        DetailTab::General,
+        Some(detail_data(HASH)),
+        State::Downloading,
+    );
+
+    harness.get_by_label("Time left");
+    harness.get_by_label("Pieces on disk");
+    harness.get_by_label("Download progress");
+}
+
+#[test]
+fn a_finished_torrent_shows_seeding_time_and_no_bars() {
+    let harness = open(
+        DetailTab::General,
+        Some(detail_data(HASH)),
+        State::Uploading,
+    );
+
+    harness.get_by_label("Seeding for");
+    assert!(harness.query_by_label("Pieces on disk").is_none());
+    assert!(harness.query_by_label("Download progress").is_none());
+}
+
+#[test]
+fn show_more_reveals_the_info_hash_and_show_less_hides_it() {
+    let mut harness = open(DetailTab::General, None, State::Downloading);
+    assert!(harness.query_by_label("Info hash").is_none());
+
+    click(&mut harness, "Show more");
+    harness.get_by_label("Info hash");
+    click(&mut harness, "Show less");
+
+    assert!(harness.query_by_label("Info hash").is_none());
+}
+
+#[test]
 fn no_peers_says_so() {
-    let data = DetailData {
-        hash: HASH.into(),
-        ..DetailData::default()
-    };
-    let harness = open(DetailTab::Peers, Some(data), State::Downloading);
+    let harness = open(
+        DetailTab::Peers,
+        Some(detail_data(HASH)),
+        State::Downloading,
+    );
+
     harness.get_by_label("No peers connected");
 }
 
 #[test]
 fn peers_list_their_address_and_client() {
     let data = DetailData {
-        hash: HASH.into(),
         peers: vec![Peer {
             address: "203.0.113.7:6881".into(),
             client: Some("qBittorrent 5.0".into()),
             downloaded: 2_000_000,
             uploaded: 0,
         }],
-        ..DetailData::default()
+        ..detail_data(HASH)
     };
+
     let harness = open(DetailTab::Peers, Some(data), State::Downloading);
+
     harness.get_by_label("203.0.113.7:6881");
     harness.get_by_label("qBittorrent 5.0");
 }
@@ -210,12 +297,122 @@ fn peers_list_their_address_and_client() {
 #[test]
 fn trackers_list_their_urls() {
     let data = DetailData {
-        hash: HASH.into(),
         trackers: vec!["udp://tracker.example.org:1337/announce".into()],
-        ..DetailData::default()
+        ..detail_data(HASH)
     };
+
     let harness = open(DetailTab::Trackers, Some(data), State::Downloading);
+
     harness.get_by_label("udp://tracker.example.org:1337/announce");
+}
+
+#[test]
+fn move_data_asks_for_a_folder_for_this_torrent() {
+    let mut harness = open(DetailTab::Options, None, State::Downloading);
+
+    click(&mut harness, "Move Data…");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::PickFolder(FolderPurpose::Move(vec![HASH.into()]))]
+    );
+}
+
+#[test]
+fn choosing_a_category_sets_it_on_this_torrent() {
+    let vm = view_model(
+        vec![torrent(HASH, "Ubuntu", State::Downloading)],
+        &["Movies", "Music"],
+    );
+    let mut harness = show_detail(vm, HASH, DetailTab::Options, None);
+
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Category")
+        .click();
+    harness.run_steps(5);
+    click(&mut harness, "Movies");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::SetCategory {
+            hashes: vec![HASH.into()],
+            category: "Movies".into(),
+        })]
+    );
+}
+
+#[test]
+fn choosing_uncategorized_clears_the_category() {
+    let mut categorized = torrent(HASH, "Ubuntu", State::Downloading);
+    categorized.category = "Movies".into();
+    let vm = view_model(vec![categorized], &["Movies"]);
+    let mut harness = show_detail(vm, HASH, DetailTab::Options, None);
+
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Category")
+        .click();
+    harness.run_steps(5);
+    click(&mut harness, "Uncategorized");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::SetCategory {
+            hashes: vec![HASH.into()],
+            category: String::new(),
+        })]
+    );
+}
+
+fn three_torrents() -> (ViewModel, Vec<String>) {
+    let vm = view_model(
+        vec![
+            torrent("aaaa", "Alpine", State::Downloading),
+            torrent("bbbb", "Debian", State::Downloading),
+            torrent("cccc", "Ubuntu", State::Downloading),
+        ],
+        &[],
+    );
+    let order = vm.visible().iter().map(|t| t.hash.clone()).collect();
+    (vm, order)
+}
+
+#[test]
+fn arrow_down_shows_the_next_torrent() {
+    let (vm, order) = three_torrents();
+    let mut harness = show_detail(vm, &order[0], DetailTab::General, None);
+
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::ShowDetail(order[1].clone())]
+    );
+}
+
+#[test]
+fn arrow_up_shows_the_previous_torrent() {
+    let (vm, order) = three_torrents();
+    let mut harness = show_detail(vm, &order[1], DetailTab::General, None);
+
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::ShowDetail(order[0].clone())]
+    );
+}
+
+#[test]
+fn arrow_up_on_the_first_torrent_stays_put() {
+    let (vm, order) = three_torrents();
+    let mut harness = show_detail(vm, &order[0], DetailTab::General, None);
+
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+
+    assert!(harness.state().actions.is_empty());
 }
 
 #[test]
@@ -223,6 +420,7 @@ fn pieces_bar_downsamples() {
     let pieces = [
         true, true, true, false, false, false, true, false, false, false,
     ];
+
     assert_eq!(downsample(&pieces, 5), [1.0, 0.5, 0.0, 0.5, 0.0]);
 }
 

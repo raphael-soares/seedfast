@@ -88,12 +88,10 @@ fn sidebar(ui: &mut Ui, settings: &SettingsView) -> Vec<Action> {
     let mut actions = Vec::new();
     for (pane, title, icon) in PANES {
         let row = SidebarRow {
-            icon,
+            icon: Some(icon),
             title,
-            subtitle: None,
             selected: settings.pane == pane,
-            count: None,
-            depth: 0,
+            ..SidebarRow::default()
         };
         if sidebar_row(ui, &row).clicked() {
             actions.push(Action::SelectSettingsPane(pane));

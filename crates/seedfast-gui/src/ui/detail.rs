@@ -1,48 +1,252 @@
-//! One torrent in full: facts, files, trackers and peers.
+//! One torrent in full, as a modal: facts, files, trackers, peers and where
+//! the data lives.
 
-use egui::{Align, Key, Label, Layout, Modifiers, RichText, ScrollArea, Sense, Ui, Vec2};
+use egui::{
+    Align, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
+};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use seedfast_core::engine::{FileEntry, Peer};
-use seedfast_core::model::Torrent;
+use seedfast_core::model::{CategoryNode, Torrent};
 
 use super::format;
 use super::widgets::{
-    BadgeSize, ButtonKind, button_with_icon, empty_state, inline_error, list_row, progress_bar,
-    segmented, status_badge, toolbar,
+    DialogFrame, SidebarRow, dialog_with_header, empty_state, header_row, inline_error, list_row,
+    progress_bar, secondary_button, sidebar_row,
 };
-use super::{Action, DetailTab, DetailView, ViewModel};
+use super::{Action, DetailTab, DetailView, FolderPurpose, ViewModel};
 use crate::backend::Op;
-use crate::icons::Icon;
+use crate::icons::{Icon, state_icon};
 use crate::snapshot::DetailData;
-use crate::theme::{self, Palette, size, space};
+use crate::theme::{self, Palette, radius, size, space};
 
-const TABS: [(DetailTab, &str); 4] = [
-    (DetailTab::General, "General"),
-    (DetailTab::Files, "Files"),
-    (DetailTab::Trackers, "Trackers"),
-    (DetailTab::Peers, "Peers"),
+const TABS: [(DetailTab, Icon, &str); 5] = [
+    (DetailTab::General, Icon::Info, "General"),
+    (DetailTab::Files, Icon::File, "Files"),
+    (DetailTab::Trackers, Icon::RadioTower, "Trackers"),
+    (DetailTab::Peers, Icon::Users, "Peers"),
+    (DetailTab::Options, Icon::Sliders, "Options"),
 ];
-const SIDE: i8 = 20;
-const FACT_LABEL_WIDTH: f32 = 140.0;
-const OPEN_FOLDER_WIDTH: f32 = 160.0;
+const MAX_SIZE: Vec2 = Vec2::new(920.0, 600.0);
+const HEADER_TOP: f32 = 6.0;
+const HEADER_ROW: f32 = 46.0;
+const HEADER_ICON: f32 = 20.0;
+const HEADER_BAR_GAP: f32 = 8.0;
+const HEADER_WITH_BAR: f32 = HEADER_TOP + HEADER_ROW + HEADER_BAR_GAP + 6.0 + 8.0;
+const HEADER_WITHOUT_BAR: f32 = HEADER_TOP + HEADER_ROW + 8.0;
+const CARD_ROW: f32 = 34.0;
+const CARD_PAD: Margin = Margin::symmetric(12, 8);
+const STAT_COUNT: usize = 4;
+const COMBO_WIDTH: f32 = size::SETTING_COMBO;
 const ROW_HEIGHT: f32 = 36.0;
-const PIECES_HEIGHT: f32 = 14.0;
+const PIECES_HEIGHT: f32 = 8.0;
 const PERCENT_WIDTH: f32 = 56.0;
 const SIZE_WIDTH: f32 = 84.0;
+const UNCATEGORIZED: &str = "Uncategorized";
 
 #[must_use]
 pub fn show(ui: &mut Ui, vm: &ViewModel, detail: &DetailView) -> Vec<Action> {
-    let mut actions = Vec::new();
-    let modal_open = vm.add.is_some() || vm.deleting.is_some();
-    if !modal_open && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+    let ctx = ui.ctx().clone();
+    let torrent = vm.torrent(&detail.hash);
+    let modal_above = vm.add.is_some() || vm.deleting.is_some();
+    let data = detail
+        .data
+        .as_deref()
+        .filter(|data| data.hash == detail.hash);
+    let frame = DialogFrame {
+        max_size: MAX_SIZE,
+        header_height: if torrent.is_some_and(|t| t.progress < 1.0) {
+            HEADER_WITH_BAR
+        } else {
+            HEADER_WITHOUT_BAR
+        },
+        body_scrolls: false,
+    };
+    let mut navigation = Vec::new();
+    let mut shown = Vec::new();
+    let close = dialog_with_header(
+        &ctx,
+        "torrent-detail",
+        &frame,
+        modal_above,
+        |ui| header(ui, torrent),
+        |ui| {
+            if let Some(torrent) = torrent {
+                navigation = sidebar(ui, torrent, detail.tab);
+            }
+        },
+        |ui| shown = body(ui, vm, torrent, data, detail.tab),
+    );
+    let mut actions = navigation;
+    actions.extend(shown);
+    if close {
         actions.push(Action::CloseDetail);
+    } else if torrent.is_some() && !modal_above {
+        actions.extend(step(&ctx, vm, &detail.hash));
     }
-    let Some(torrent) = vm.torrent(&detail.hash) else {
-        padded(ui, |ui| {
-            ui.add_space(space::M);
-            back_button(ui, &mut actions);
+    actions
+}
+
+/// `ArrowDown` and `ArrowUp` move to the next and the previous torrent of the
+/// list, unless a text field or a popup has the keys.
+fn step(ctx: &egui::Context, vm: &ViewModel, hash: &str) -> Option<Action> {
+    if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+        return None;
+    }
+    let (down, up) = ctx.input_mut(|input| {
+        (
+            input.consume_key(Modifiers::NONE, Key::ArrowDown),
+            input.consume_key(Modifiers::NONE, Key::ArrowUp),
+        )
+    });
+    let rows = vm.visible();
+    let here = rows.iter().position(|torrent| torrent.hash == hash)?;
+    let there = if down {
+        here.checked_add(1)?
+    } else if up {
+        here.checked_sub(1)?
+    } else {
+        return None;
+    };
+    rows.get(there)
+        .map(|torrent| Action::ShowDetail(torrent.hash.clone()))
+}
+
+fn header(ui: &mut Ui, torrent: Option<&Torrent>) -> bool {
+    let Some(torrent) = torrent else {
+        ui.add_space(HEADER_TOP);
+        return header_row(ui, HEADER_ROW, |_| {});
+    };
+    let palette = theme::palette(ui.ctx());
+    let tint = theme::tone(&palette, theme::state_tone(torrent.state));
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.add_space(HEADER_TOP);
+    let close = header_row(ui, HEADER_ROW, |ui| {
+        ui.spacing_mut().item_spacing.x = space::M;
+        ui.add(state_icon(torrent.state).image(tint, HEADER_ICON));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add(
+                Label::new(
+                    RichText::new(&torrent.name)
+                        .font(theme::headline())
+                        .color(palette.text),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&torrent.name);
+            ui.add(
+                Label::new(
+                    RichText::new(format!("{} · {}", torrent.state.label(), summary(torrent)))
+                        .font(theme::callout())
+                        .color(palette.secondary),
+                )
+                .truncate(),
+            );
         });
+    });
+    if torrent.progress < 1.0 {
+        ui.add_space(HEADER_BAR_GAP);
+        progress_bar(ui, "Download progress", Some(fraction(torrent.progress)));
+    }
+    close
+}
+
+fn summary(torrent: &Torrent) -> String {
+    let mut parts = Vec::new();
+    if torrent.progress < 1.0 {
+        parts.push(format!(
+            "{} of {}",
+            format::bytes(torrent.completed),
+            format::bytes(torrent.size)
+        ));
+        if torrent.dlspeed > 0 {
+            parts.push(format::speed(torrent.dlspeed));
+        }
+        if let Some(eta) = torrent.eta {
+            parts.push(format!("{} left", format::eta(eta)));
+        }
+    } else {
+        parts.push(format::bytes(torrent.size));
+        if torrent.upspeed > 0 {
+            parts.push(format!("{} up", format::speed(torrent.upspeed)));
+        }
+    }
+    parts.join(" · ")
+}
+
+fn sidebar(ui: &mut Ui, torrent: &Torrent, tab: DetailTab) -> Vec<Action> {
+    let palette = theme::palette(ui.ctx());
+    let mut actions = Vec::new();
+    for (this, icon, title) in TABS {
+        let row = SidebarRow {
+            icon: Some(icon),
+            title,
+            selected: tab == this,
+            ..SidebarRow::default()
+        };
+        if sidebar_row(ui, &row).clicked() {
+            actions.push(Action::SelectDetailTab(this));
+        }
+    }
+    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        let hashes = vec![torrent.hash.clone()];
+        let remove = SidebarRow {
+            icon: Some(Icon::Trash),
+            title: "Remove",
+            danger: true,
+            ..SidebarRow::default()
+        };
+        if sidebar_row(ui, &remove).clicked() {
+            actions.push(Action::AskDelete(hashes.clone()));
+        }
+        let folder = SidebarRow {
+            icon: Some(Icon::FolderOpen),
+            title: "Open Folder",
+            ..SidebarRow::default()
+        };
+        if sidebar_row(ui, &folder).clicked() {
+            let path = if torrent.content_path.is_dir() {
+                torrent.content_path.clone()
+            } else {
+                torrent.save_path.clone()
+            };
+            actions.push(Action::OpenFolder(path));
+        }
+        let (icon, title, op) = if torrent.state.is_stopped() {
+            (Icon::Play, "Start", Op::Start(hashes))
+        } else {
+            (Icon::Square, "Stop", Op::Stop(hashes))
+        };
+        let toggle = SidebarRow {
+            icon: Some(icon),
+            title,
+            ..SidebarRow::default()
+        };
+        if sidebar_row(ui, &toggle).clicked() {
+            actions.push(Action::Op(op));
+        }
+        ui.add_space(space::XS);
+        let (line, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().hline(
+            line.x_range(),
+            line.center().y,
+            Stroke::new(1.0, palette.outline),
+        );
+    });
+    actions
+}
+
+fn body(
+    ui: &mut Ui,
+    vm: &ViewModel,
+    torrent: Option<&Torrent>,
+    data: Option<&DetailData>,
+    tab: DetailTab,
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let Some(torrent) = torrent else {
         empty_state(
             ui,
             Icon::Inbox,
@@ -52,63 +256,14 @@ pub fn show(ui: &mut Ui, vm: &ViewModel, detail: &DetailView) -> Vec<Action> {
         );
         return actions;
     };
-    padded(ui, |ui| {
-        ui.add_space(space::M);
-        back_button(ui, &mut actions);
-    });
-    header(ui, torrent, &mut actions);
-    padded(ui, |ui| {
-        let selected = TABS
-            .iter()
-            .position(|(tab, _)| *tab == detail.tab)
-            .unwrap_or(0);
-        let labels: Vec<&str> = TABS.iter().map(|(_, label)| *label).collect();
-        if let Some(index) = segmented(ui, selected, &labels) {
-            actions.push(Action::SelectDetailTab(TABS[index].0));
-        }
-        ui.add_space(space::S);
-    });
-    let data = detail
-        .data
-        .as_deref()
-        .filter(|data| data.hash == detail.hash);
-    padded(ui, |ui| match detail.tab {
-        DetailTab::General => general(ui, torrent, data, &mut actions),
+    match tab {
+        DetailTab::General => general(ui, torrent, data),
         DetailTab::Files => files(ui, torrent, data, &mut actions),
         DetailTab::Trackers => trackers(ui, data),
         DetailTab::Peers => peers(ui, data),
-    });
-    actions
-}
-
-fn padded<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(SIDE, 0))
-        .show(ui, content)
-        .inner
-}
-
-fn back_button(ui: &mut Ui, actions: &mut Vec<Action>) {
-    if button_with_icon(ui, ButtonKind::Secondary, Some(Icon::ChevronLeft), "Back").clicked() {
-        actions.push(Action::CloseDetail);
+        DetailTab::Options => options(ui, vm, torrent, &mut actions),
     }
-}
-
-fn header(ui: &mut Ui, torrent: &Torrent, actions: &mut Vec<Action>) {
-    let hashes = vec![torrent.hash.clone()];
-    toolbar(ui, &torrent.name, torrent.state.label(), |ui| {
-        if button_with_icon(ui, ButtonKind::Destructive, Some(Icon::Trash), "Delete").clicked() {
-            actions.push(Action::AskDelete(hashes.clone()));
-        }
-        let (icon, label, op) = if torrent.state.is_stopped() {
-            (Icon::Play, "Start", Op::Start(hashes.clone()))
-        } else {
-            (Icon::Square, "Stop", Op::Stop(hashes.clone()))
-        };
-        if button_with_icon(ui, ButtonKind::Secondary, Some(icon), label).clicked() {
-            actions.push(Action::Op(op));
-        }
-    });
+    actions
 }
 
 fn loading(ui: &mut Ui) {
@@ -122,143 +277,291 @@ fn loading(ui: &mut Ui) {
     });
 }
 
-fn fact(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
-    let palette = theme::palette(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.set_min_height(size::CONTROL_HEIGHT);
-        ui.allocate_ui_with_layout(
-            Vec2::new(FACT_LABEL_WIDTH, size::CONTROL_HEIGHT),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.label(
-                    RichText::new(label)
-                        .font(theme::callout())
-                        .color(palette.secondary),
-                );
-            },
-        );
-        value(ui);
-    });
+struct Card<'a> {
+    ui: &'a mut Ui,
+    first: bool,
 }
 
-fn text_fact(ui: &mut Ui, label: &str, value: &str) {
-    let palette = theme::palette(ui.ctx());
-    fact(ui, label, |ui| {
-        ui.add(Label::new(RichText::new(value).font(theme::body()).color(palette.text)).truncate())
+impl Card<'_> {
+    /// `label` at the start and whatever `value` draws at the end, which
+    /// takes the width the label leaves.
+    fn row(&mut self, label: &str, value: impl FnOnce(&mut Ui)) {
+        let palette = theme::palette(self.ui.ctx());
+        let first = std::mem::replace(&mut self.first, false);
+        let width = self.ui.available_width();
+        let rect = self
+            .ui
+            .allocate_ui_with_layout(
+                Vec2::new(width, CARD_ROW),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(space::M);
+                    ui.label(
+                        RichText::new(label)
+                            .font(theme::body())
+                            .color(palette.secondary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(space::M);
+                        value(ui);
+                    });
+                },
+            )
+            .response
+            .rect;
+        if !first {
+            self.ui.painter().hline(
+                rect.x_range(),
+                rect.top(),
+                Stroke::new(1.0, palette.outline),
+            );
+        }
+    }
+
+    fn text(&mut self, label: &str, value: &str) {
+        let palette = theme::palette(self.ui.ctx());
+        self.row(label, |ui| {
+            ui.add(
+                Label::new(RichText::new(value).font(theme::body()).color(palette.text)).truncate(),
+            )
             .on_hover_text(value);
+        });
+    }
+}
+
+fn card_frame(palette: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(palette.panel)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(radius::CARD)
+}
+
+fn card(ui: &mut Ui, rows: impl FnOnce(&mut Card<'_>)) {
+    let palette = theme::palette(ui.ctx());
+    card_frame(&palette).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        ui.set_width(ui.available_width());
+        rows(&mut Card { ui, first: true });
     });
 }
 
-fn general(ui: &mut Ui, torrent: &Torrent, data: Option<&DetailData>, actions: &mut Vec<Action>) {
+fn stats(ui: &mut Ui, cards: [(&str, String); STAT_COUNT]) {
     let palette = theme::palette(ui.ctx());
+    let gap = space::S;
+    #[allow(clippy::cast_precision_loss)] // a count of four
+    let width = (ui.available_width() - gap * (STAT_COUNT - 1) as f32) / STAT_COUNT as f32;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (label, value) in cards {
+            card_frame(&palette).inner_margin(CARD_PAD).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let inner = width - f32::from(CARD_PAD.left) - f32::from(CARD_PAD.right) - 2.0;
+                ui.set_width(inner.max(0.0));
+                ui.vertical(|ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(&value)
+                                .font(theme::title3())
+                                .color(palette.text),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&value);
+                    ui.label(
+                        RichText::new(label)
+                            .font(theme::subheadline())
+                            .color(palette.dim),
+                    );
+                });
+            });
+        }
+    });
+}
+
+fn more_id() -> egui::Id {
+    egui::Id::new("seedfast-detail-more")
+}
+
+fn general(ui: &mut Ui, torrent: &Torrent, data: Option<&DetailData>) {
+    let palette = theme::palette(ui.ctx());
+    let incomplete = torrent.progress < 1.0;
+    let more = ui
+        .data(|data| data.get_temp::<bool>(more_id()))
+        .unwrap_or(false);
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if let Some(error) = &torrent.error {
                 inline_error(ui, error);
-                ui.add_space(space::S);
             }
-            fact(ui, "Status", |ui| {
-                status_badge(ui, torrent.state, BadgeSize::Regular);
-            });
-            text_fact(ui, "Progress", &percent(torrent.progress));
-            progress_bar(ui, "Download progress", Some(fraction(torrent.progress)));
-            ui.add_space(space::S);
-            text_fact(ui, "Size", &format::bytes(torrent.size));
-            text_fact(ui, "Downloaded", &format::bytes(torrent.downloaded));
-            text_fact(ui, "Uploaded", &format::bytes(torrent.uploaded));
-            text_fact(ui, "Ratio", &format!("{:.2}", torrent.ratio));
-            text_fact(ui, "Seeding time", &format::duration(torrent.seeding_time));
-            text_fact(ui, "Download speed", &format::speed(torrent.dlspeed));
-            text_fact(ui, "Upload speed", &format::speed(torrent.upspeed));
-            let eta = torrent.eta.map_or_else(
-                || {
-                    if torrent.state.is_complete() {
-                        "Done".to_owned()
-                    } else {
-                        "Unknown".to_owned()
-                    }
-                },
-                format::eta,
-            );
-            text_fact(ui, "Time left", &eta);
-            text_fact(
+            let last = if incomplete {
+                (
+                    "Time left",
+                    torrent
+                        .eta
+                        .map_or_else(|| "Unknown".to_owned(), format::eta),
+                )
+            } else {
+                ("Seeding for", format::duration(torrent.seeding_time))
+            };
+            stats(
                 ui,
-                "Connected",
-                &format!(
-                    "{} seeds, {} other peers",
-                    torrent.num_seeds, torrent.num_leechs
-                ),
+                [
+                    ("Downloaded", format::bytes(torrent.downloaded)),
+                    ("Uploaded", format::bytes(torrent.uploaded)),
+                    ("Ratio", format!("{:.2}", torrent.ratio)),
+                    last,
+                ],
             );
-            text_fact(ui, "Added", &date(torrent.added_on));
-            let completed = torrent
-                .completion_on
-                .map_or_else(|| "Not yet".to_owned(), date);
-            text_fact(ui, "Completed", &completed);
-            text_fact(ui, "Category", none_if_empty(&torrent.category));
-            text_fact(ui, "Tags", none_if_empty(&torrent.tags.join(", ")));
-            save_path(ui, torrent, &palette, actions);
-            text_fact(
-                ui,
-                "Content path",
-                &torrent.content_path.display().to_string(),
-            );
-            fact(ui, "Hash", |ui| {
-                let response = ui.add(
-                    Label::new(
-                        RichText::new(&torrent.hash)
-                            .font(theme::monospace())
-                            .color(palette.text),
-                    )
-                    .truncate()
-                    .sense(Sense::click()),
-                );
-                if response.clicked() {
-                    ui.ctx().copy_text(torrent.hash.clone());
+            if incomplete {
+                match data {
+                    Some(data) => pieces_bar(ui, &data.pieces),
+                    None => loading(ui),
                 }
-                response.on_hover_text("Click to copy");
+            }
+            card(ui, |card| {
+                card.text("Category", none_if_empty(&torrent.category));
+                card.text("Tags", none_if_empty(&torrent.tags.join(", ")));
+                card.text("Save path", &torrent.save_path.display().to_string());
+                card.text("Added", &date(torrent.added_on));
             });
-            ui.add_space(space::M);
-            match data {
-                Some(data) => pieces(ui, &data.pieces),
-                None => loading(ui),
+            let toggle = ui.add(
+                Label::new(
+                    RichText::new(if more { "Show less" } else { "Show more" })
+                        .font(theme::callout())
+                        .color(palette.accent),
+                )
+                .sense(Sense::click()),
+            );
+            toggle.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    if more { "Show less" } else { "Show more" },
+                )
+            });
+            if toggle
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                ui.data_mut(|data| data.insert_temp(more_id(), !more));
+            }
+            if more {
+                card(ui, |card| more_rows(card, torrent, data, &palette));
             }
             ui.add_space(space::L);
         });
 }
 
-fn save_path(ui: &mut Ui, torrent: &Torrent, palette: &Palette, actions: &mut Vec<Action>) {
-    fact(ui, "Save path", |ui| {
-        let path = torrent.save_path.display().to_string();
-        let width = (ui.available_width() - OPEN_FOLDER_WIDTH).max(80.0);
-        ui.allocate_ui_with_layout(
-            Vec2::new(width, size::CONTROL_HEIGHT),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.add(
-                    Label::new(RichText::new(&path).font(theme::body()).color(palette.text))
-                        .truncate(),
-                )
-                .on_hover_text(&path);
-            },
+fn more_rows(card: &mut Card<'_>, torrent: &Torrent, data: Option<&DetailData>, palette: &Palette) {
+    let completed = torrent
+        .completion_on
+        .map_or_else(|| "Not yet".to_owned(), date);
+    card.text("Completed", &completed);
+    let pieces = data.map_or_else(
+        || "Loading…".to_owned(),
+        |data| {
+            let have = data.pieces.iter().filter(|piece| **piece).count();
+            format!("{have} of {}", data.pieces.len())
+        },
+    );
+    card.text("Pieces", &pieces);
+    card.text("Size", &format::bytes(torrent.size));
+    card.text(
+        "Connected",
+        &format!(
+            "{} seeds, {} other peers",
+            torrent.num_seeds, torrent.num_leechs
+        ),
+    );
+    card.text("Content path", &torrent.content_path.display().to_string());
+    card.row("Info hash", |ui| {
+        let response = ui.add(
+            Label::new(
+                RichText::new(&torrent.hash)
+                    .font(theme::monospace())
+                    .color(palette.text),
+            )
+            .truncate()
+            .sense(Sense::click()),
         );
-        if button_with_icon(
-            ui,
-            ButtonKind::Secondary,
-            Some(Icon::FolderOpen),
-            "Open Folder",
-        )
-        .clicked()
-        {
-            actions.push(Action::OpenFolder(torrent.save_path.clone()));
+        if response.clicked() {
+            ui.ctx().copy_text(torrent.hash.clone());
         }
+        response.on_hover_text("Click to copy");
     });
 }
 
-fn pieces(ui: &mut Ui, pieces: &[bool]) {
-    let have = pieces.iter().filter(|piece| **piece).count();
-    text_fact(ui, "Pieces", &format!("{have} of {}", pieces.len()));
-    pieces_bar(ui, pieces);
+fn options(ui: &mut Ui, vm: &ViewModel, torrent: &Torrent, actions: &mut Vec<Action>) {
+    let palette = theme::palette(ui.ctx());
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new("Organize")
+                    .font(theme::title3())
+                    .color(palette.text),
+            );
+            card(ui, |card| {
+                card.row("Category", |ui| {
+                    category_combo(ui, vm, torrent, actions);
+                });
+                card.text("Tags", none_if_empty(&torrent.tags.join(", ")));
+                card.row("Save path", |ui| {
+                    if secondary_button(ui, "Move Data…").clicked() {
+                        actions.push(Action::PickFolder(FolderPurpose::Move(vec![
+                            torrent.hash.clone(),
+                        ])));
+                    }
+                    let path = torrent.save_path.display().to_string();
+                    ui.add(
+                        Label::new(RichText::new(&path).font(theme::body()).color(palette.text))
+                            .truncate(),
+                    )
+                    .on_hover_text(&path);
+                });
+            });
+        });
+}
+
+fn category_combo(ui: &mut Ui, vm: &ViewModel, torrent: &Torrent, actions: &mut Vec<Action>) {
+    let mut paths = vec![""];
+    if let Some(snapshot) = &vm.snapshot {
+        flatten(&snapshot.categories, &mut paths);
+    }
+    let shown = if torrent.category.is_empty() {
+        UNCATEGORIZED
+    } else {
+        torrent.category.as_str()
+    };
+    let combo = egui::ComboBox::from_id_salt("detail-category")
+        .selected_text(shown)
+        .width(COMBO_WIDTH)
+        .show_ui(ui, |ui| {
+            for path in paths {
+                let label = if path.is_empty() { UNCATEGORIZED } else { path };
+                let selected = path == torrent.category;
+                if ui.selectable_label(selected, label).clicked() && !selected {
+                    actions.push(Action::Op(Op::SetCategory {
+                        hashes: vec![torrent.hash.clone()],
+                        category: path.to_owned(),
+                    }));
+                }
+            }
+        });
+    combo.response.widget_info(|| {
+        let mut info = egui::WidgetInfo::new(egui::WidgetType::ComboBox);
+        info.label = Some("Category".to_owned());
+        info.current_text_value = Some(shown.to_owned());
+        info
+    });
+}
+
+fn flatten<'a>(nodes: &'a [CategoryNode], out: &mut Vec<&'a str>) {
+    for node in nodes {
+        out.push(&node.path);
+        flatten(&node.children, out);
+    }
 }
 
 fn pieces_bar(ui: &mut Ui, pieces: &[bool]) {
@@ -560,10 +863,6 @@ fn peer_cells(ui: &mut Ui, widths: [f32; 4], palette: &Palette, header: bool, te
     } else {
         draw(ui);
     }
-}
-
-fn percent(progress: f64) -> String {
-    format!("{:.1}%", progress.clamp(0.0, 1.0) * 100.0)
 }
 
 #[allow(clippy::cast_possible_truncation)] // a fraction within 0..=1
