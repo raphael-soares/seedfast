@@ -21,6 +21,7 @@ pub struct Config {
     pub goals: Goals,
     pub api: ApiConfig,
     pub notifications: Notifications,
+    pub adding: Adding,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,12 +114,37 @@ impl Default for Notifications {
     }
 }
 
+/// What happens to a torrent as it is added. Everything is off by default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Adding {
+    /// Empty is off.
+    pub torrent_copy_dir: PathBuf,
+    pub skip_patterns: Vec<String>,
+    /// Empty is off.
+    pub tracker_list_url: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("Can't read or write {path}: {detail}")]
     Io { path: String, detail: String },
     #[error("The config file is not valid: {0}")]
     Parse(String),
+    #[error("Unknown settings: {}", .0.join(", "))]
+    UnknownKeys(Vec<String>),
+}
+
+/// A table merges into the table under the same key; anything else replaces.
+fn merge(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(under)), toml::Value::Table(value)) => merge(under, value),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
 }
 
 impl ConfigError {
@@ -165,6 +191,31 @@ impl Config {
         let path = paths.config_file();
         let text = toml::to_string(self).map_err(|err| ConfigError::Parse(err.to_string()))?;
         fastframe_file::write(&path, text).map_err(|err| ConfigError::io(&path, &err))
+    }
+
+    /// This config with the keys of `partial` laid over it. `partial` is TOML
+    /// with any subset of the keys; tables merge key by key.
+    ///
+    /// # Errors
+    /// `partial` is not TOML, a value has the wrong type, or it names keys
+    /// that do not exist (all of them reported together, sorted).
+    pub fn merged(&self, partial: &str) -> Result<Self, ConfigError> {
+        let parse = |err: &dyn std::fmt::Display| ConfigError::Parse(err.to_string());
+        let mut table = toml::Table::try_from(self).map_err(|err| parse(&err))?;
+        let partial: toml::Table = partial.parse().map_err(|err| parse(&err))?;
+        merge(&mut table, partial);
+
+        let mut unknown = Vec::new();
+        let merged: Self = serde_ignored::deserialize(toml::Value::Table(table), |path| {
+            unknown.push(path.to_string());
+        })
+        .map_err(|err| parse(&err))?;
+        if unknown.is_empty() {
+            Ok(merged)
+        } else {
+            unknown.sort();
+            Err(ConfigError::UnknownKeys(unknown))
+        }
     }
 
     /// Where new torrents go when their category names no folder.
@@ -228,6 +279,63 @@ mod tests {
 
         std::fs::write(paths.config_file(), "[engine\n").unwrap();
         assert!(matches!(Config::load(&paths), Err(ConfigError::Parse(_))));
+    }
+
+    #[test]
+    fn adding_is_off_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path());
+        std::fs::create_dir_all(paths.config_dir()).unwrap();
+        std::fs::write(paths.config_file(), "[engine]\nlisten_port = 9386\n").unwrap();
+
+        let config = Config::load(&paths).unwrap();
+
+        assert_eq!(config.adding.torrent_copy_dir, PathBuf::new());
+        assert!(config.adding.skip_patterns.is_empty());
+        assert!(config.adding.tracker_list_url.is_empty());
+    }
+
+    #[test]
+    fn a_partial_file_changes_only_what_it_names() {
+        let mut config = Config::default();
+        config.engine.listen_port = 9386;
+        config.limits.down = Some(10);
+
+        let merged = config
+            .merged("[api]\nenabled = true\nport = 8080\n[adding]\nskip_patterns = [\"*.scr\"]\n")
+            .unwrap();
+
+        assert!(merged.api.enabled);
+        assert_eq!(merged.api.port, 8080);
+        assert_eq!(merged.adding.skip_patterns, ["*.scr"]);
+        assert_eq!(merged.engine.listen_port, 9386);
+        assert_eq!(merged.limits.down, Some(10));
+        assert_eq!(merged.api.username, "admin");
+    }
+
+    #[test]
+    fn an_optional_key_can_be_set() {
+        let merged = Config::default().merged("[limits]\nup = 5\n").unwrap();
+
+        assert_eq!(merged.limits.up, Some(5));
+    }
+
+    #[test]
+    fn unknown_keys_are_refused_together() {
+        let result = Config::default().merged("[engine]\nlisten_prot = 1\n[queue]\nmax = 2\n");
+
+        let keys = match result {
+            Err(ConfigError::UnknownKeys(keys)) => keys,
+            other => vec![format!("{other:?}")],
+        };
+        assert_eq!(keys, ["engine.listen_prot", "queue"]);
+    }
+
+    #[test]
+    fn a_wrong_type_is_a_parse_error() {
+        let result = Config::default().merged("[api]\nport = \"x\"\n");
+
+        assert!(matches!(result, Err(ConfigError::Parse(_))), "{result:?}");
     }
 
     #[test]

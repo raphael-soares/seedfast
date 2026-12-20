@@ -14,6 +14,8 @@ pub struct Store {
     /// By path, `Games/Switch` beside `Games`.
     pub categories: BTreeMap<String, Category>,
     pub entries: BTreeMap<String, Entry>,
+    /// Tags that exist on their own, whether or not a torrent has them.
+    pub tags: BTreeSet<String>,
     pub pending: BTreeMap<String, Pending>,
     /// Torrents taken out of the engine for a move or a recheck, until they
     /// are back in. A crash in between leaves the record to re-add from.
@@ -46,6 +48,8 @@ pub struct Entry {
     pub downloaded_live: u64,
     /// The user moved it, so a category change leaves its files alone.
     pub moved_by_hand: bool,
+    /// When it last sent or received data; `None` is never.
+    pub last_activity: Option<Timestamp>,
 }
 
 /// A magnet whose metadata is still on its way. It stays out of the engine
@@ -61,6 +65,8 @@ pub struct Pending {
     /// Added stopped once the metadata arrives.
     pub stopped: bool,
     pub added_on: Timestamp,
+    /// The `[adding]` settings do not apply (an import).
+    pub as_is: bool,
 }
 
 /// What re-adds a torrent that left the engine mid-move.
@@ -76,6 +82,8 @@ pub struct Recovery {
     pub only_files: Option<Vec<usize>>,
     pub stopped: bool,
     pub added_on: Timestamp,
+    /// Every tracker it had, the ones its `.torrent` does not name included.
+    pub trackers: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -220,6 +228,7 @@ mod tests {
                 uploaded_live: 3,
                 downloaded_live: 4,
                 moved_by_hand: true,
+                last_activity: Some(at(1_700_000_300)),
             },
         );
         store.pending.insert(

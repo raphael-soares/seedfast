@@ -200,3 +200,17 @@ pub(crate) async fn remove_tags(State(app): State<AppState>, params: Params) -> 
         .remove_tags(&hashes, &tags)
         .map_or_else(|err| fail(&err), |()| ok())
 }
+
+pub(crate) async fn create_tags(State(app): State<AppState>, params: Params) -> Response {
+    let tags = tag_set(params.get("tags").unwrap_or_default());
+    app.engine()
+        .create_tags(&tags)
+        .map_or_else(|err| fail(&err), |()| ok())
+}
+
+pub(crate) async fn delete_tags(State(app): State<AppState>, params: Params) -> Response {
+    let tags = tag_set(params.get("tags").unwrap_or_default());
+    app.engine()
+        .delete_tags(&tags)
+        .map_or_else(|err| fail(&err), |()| ok())
+}

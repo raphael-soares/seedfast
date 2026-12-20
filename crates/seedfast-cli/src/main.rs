@@ -1,17 +1,23 @@
 mod args;
 mod render;
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser as _;
-use seedfast_core::control::{ControlError, ErrorKind, Request, Response, Target, call};
+use seedfast_core::control::{
+    ControlError, ErrorKind, Hidden, Request, Response, Target, call, call_within,
+};
 use seedfast_core::model::{Filter, StateFilter};
 use seedfast_core::paths::Paths;
 use serde_json::Value;
 
-use crate::args::{Cli, Command};
+use crate::args::{Cli, Command, ConfigAction};
+
+/// A locked keyring waits up to 30 seconds for the user to unlock it.
+const KEYRING_WAIT: Duration = Duration::from_secs(40);
 
 /// What went wrong and the exit code that says so: 2 bad request, 3 the app
 /// is not running, 1 anything else.
@@ -128,6 +134,40 @@ fn run(command: Command) -> Result<(), Failure> {
             )
             .map(drop)
         }
+        Command::ApiPassword => api_password(&socket),
+        Command::Config {
+            action: ConfigAction::Apply { file },
+        } => {
+            let toml = std::fs::read_to_string(&file).map_err(|err| {
+                Failure::bad_request(format!("Can't read {}: {err}", file.display()))
+            })?;
+            ask(&socket, &Request::ApplyConfig { toml }).map(drop)
+        }
+    }
+}
+
+fn api_password(socket: &Path) -> Result<(), Failure> {
+    let mut password = String::new();
+    std::io::stdin()
+        .read_to_string(&mut password)
+        .map_err(|err| Failure::bad_request(format!("Can't read the password: {err}")))?;
+    if password.ends_with('\n') {
+        password.pop();
+        if password.ends_with('\r') {
+            password.pop();
+        }
+    }
+    if password.is_empty() {
+        return Err(Failure::bad_request("The password is empty."));
+    }
+    let request = Request::ApiPassword {
+        password: Hidden(password),
+    };
+    match call_within(socket, &request, KEYRING_WAIT) {
+        Err(ControlError::TimedOut) => Err(Failure::other(
+            "The keyring did not answer. Unlock it and run this again.",
+        )),
+        answer => answered(answer?).map(drop),
     }
 }
 
@@ -136,7 +176,11 @@ fn out(text: &str) -> Result<(), Failure> {
 }
 
 fn ask(socket: &Path, request: &Request) -> Result<Value, Failure> {
-    match call(socket, request)? {
+    answered(call(socket, request)?)
+}
+
+fn answered(response: Response) -> Result<Value, Failure> {
+    match response {
         Response::Ok(value) => Ok(value),
         Response::Err { kind, message } => Err(Failure {
             code: if kind == ErrorKind::BadRequest { 2 } else { 1 },

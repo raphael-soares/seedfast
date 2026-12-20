@@ -211,6 +211,7 @@ impl Engine {
                 tags: item.tags,
                 save_path: item.save_path,
                 stopped: item.stopped,
+                as_is: true,
                 ..AddRequest::new(item.source)
             })
             .await?;

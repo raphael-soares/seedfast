@@ -23,6 +23,8 @@ pub struct Changes {
     pub completed: Vec<String>,
     /// Torrents a goal stops.
     pub stop: Vec<String>,
+    /// Torrents sending or receiving data right now.
+    pub active: Vec<String>,
 }
 
 fn is_seeding(state: State) -> bool {
@@ -47,6 +49,9 @@ pub fn account(
     for torrent in torrents {
         if torrent.state.is_complete() && torrent.completion_on.is_none() {
             changes.completed.push(torrent.hash.clone());
+        }
+        if torrent.dlspeed > 0 || torrent.upspeed > 0 {
+            changes.active.push(torrent.hash.clone());
         }
         if !is_seeding(torrent.state) {
             continue;
@@ -97,6 +102,9 @@ impl Ticker {
             for hash in &changes.completed {
                 store.entry_or_default(hash, now).completed_on = Some(now);
             }
+            for hash in &changes.active {
+                store.entry_or_default(hash, now).last_activity = Some(now);
+            }
         }
         if !changes.stop.is_empty() {
             engine.stop_torrents(&changes.stop).await?;
@@ -142,6 +150,23 @@ mod tests {
 
         assert_eq!(changes.seeded, [("a".into(), 5), ("b".into(), 5)]);
         assert!(changes.stop.is_empty());
+    }
+
+    #[test]
+    fn activity_is_stamped_only_while_data_moves() {
+        let mut downloading = torrent("down", State::Downloading, 0.0, 0);
+        downloading.dlspeed = 10;
+        let mut uploading = torrent("up", State::Uploading, 0.0, 0);
+        uploading.upspeed = 1;
+        let list = [
+            downloading,
+            torrent("idle", State::StalledUp, 0.0, 0),
+            uploading,
+        ];
+
+        let changes = account(&list, 1, &Goals::default(), &HashSet::new());
+
+        assert_eq!(changes.active, ["down", "up"]);
     }
 
     #[test]

@@ -41,7 +41,8 @@
 //!
 //! Beyond what they send, so scripts and the WebUI idioms work:
 //! `auth/logout`, `torrents/{pause,stop,resume,start,recheck,setLocation,
-//! filePrio,removeTags,removeCategories,editCategory,tags}`, and
+//! filePrio,removeTags,createTags,deleteTags,removeCategories,editCategory,
+//! tags}`, `transfer/info`, and
 //! `torrents/{bottomPrio,increasePrio,decreasePrio}`, which answer 200 and
 //! do nothing like `topPrio`.
 //! `torrents/filePrio` with priority 0 skips the file, any other priority

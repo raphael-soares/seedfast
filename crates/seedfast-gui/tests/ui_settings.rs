@@ -15,8 +15,12 @@ use seedfast_gui::ui::{
 };
 
 fn open(settings_view: SettingsView) -> Harness<'static, Frame> {
+    open_with(Config::default(), settings_view)
+}
+
+fn open_with(config: Config, settings_view: SettingsView) -> Harness<'static, Frame> {
     let mut vm = view_model(Vec::new(), &[]);
-    vm.config = Some(Config::default());
+    vm.config = Some(config);
     vm.settings = Some(settings_view);
     let mut harness = harness(vm, |ui, vm| {
         settings::show(ui, vm, vm.settings.as_ref().unwrap())
@@ -133,6 +137,69 @@ fn a_speed_limit_is_saved_when_entered() {
     assert_eq!(
         harness.state().actions,
         [Action::SaveConfig(Box::new(expected))]
+    );
+}
+
+#[test]
+fn the_skip_patterns_save_one_per_line() {
+    let mut harness = open(pane(SettingsPane::General));
+
+    let field = harness.get_by_role_and_label(Role::MultilineTextInput, "Skip files named");
+    field.click();
+    field.type_text("*.scr");
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Enter);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(3);
+    harness
+        .get_by_role_and_label(Role::MultilineTextInput, "Skip files named")
+        .type_text(" *.lnk ");
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(5);
+
+    let mut expected = Config::default();
+    expected.adding.skip_patterns = vec!["*.scr".into(), "*.lnk".into()];
+    assert_eq!(
+        harness.state().actions,
+        [Action::SaveConfig(Box::new(expected))]
+    );
+}
+
+#[test]
+fn the_tracker_list_address_saves() {
+    let mut harness = open(pane(SettingsPane::Connection));
+
+    let field = harness.get_by_role_and_label(Role::TextInput, "Tracker list");
+    field.click();
+    field.type_text("https://example.org/trackers.txt");
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(5);
+
+    let mut expected = Config::default();
+    expected.adding.tracker_list_url = "https://example.org/trackers.txt".into();
+    assert_eq!(
+        harness.state().actions,
+        [Action::SaveConfig(Box::new(expected))]
+    );
+}
+
+#[test]
+fn turning_torrent_copies_off_clears_the_folder() {
+    let off = open(pane(SettingsPane::General));
+    assert!(off.query_by_label("Turn Off").is_none());
+    let mut config = Config::default();
+    config.adding.torrent_copy_dir = "/srv/torrent-files".into();
+    let mut harness = open_with(config, pane(SettingsPane::General));
+    assert!(harness.query_by_label("/srv/torrent-files").is_some());
+
+    harness.get_by_label("Turn Off").click();
+    harness.run_steps(5);
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::SaveConfig(Box::default())]
     );
 }
 

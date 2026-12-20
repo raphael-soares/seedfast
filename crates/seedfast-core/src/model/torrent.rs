@@ -171,6 +171,8 @@ pub struct Torrent {
     pub tags: Vec<String>,
     pub added_on: Timestamp,
     pub completion_on: Option<Timestamp>,
+    /// When it last sent or received data; `None` is never.
+    pub last_activity: Option<Timestamp>,
     pub save_path: PathBuf,
     /// The torrent's folder for a multi-file torrent, its file otherwise.
     pub content_path: PathBuf,
@@ -203,6 +205,20 @@ impl Torrent {
             _ => false,
         }
     }
+}
+
+/// What the session moved since it started, and whether it reaches anyone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Transfer {
+    /// DHT is off, or its table holds at least one node.
+    pub connected: bool,
+    /// Bytes per second.
+    pub dl_speed: u64,
+    pub up_speed: u64,
+    /// Bytes since the engine started.
+    pub dl_data: u64,
+    pub up_data: u64,
+    pub dht_nodes: u64,
 }
 
 /// The whole engine at a glance.

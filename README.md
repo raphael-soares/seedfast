@@ -36,14 +36,18 @@ flatpak run io.github.raphael_soares.seedfast
 
 `flatpak update` brings later releases. Each [GitHub Release](https://github.com/raphael-soares/seedfast/releases) also carries the bundle for an offline install.
 
+## Follow the desktop colors
+
+seedfast is light or dark as the desktop asks. With the Noctalia shell it can take the whole palette: [`contrib/noctalia/seedfast`](contrib/noctalia/seedfast) has a template that writes `~/.config/seedfast/themes/noctalia.json` and tells the running app to reload it, so the window changes with the desktop. Until the Noctalia community catalog carries it, copy the folder into your Noctalia templates and register it as a user template.
+
 ## Use
 
 Open seedfast and press **Add Torrent…** in the toolbar, or open a magnet link from a site. Pick a category and where to save, check the files, then confirm. Right-click a row to start, stop, recheck, set a category or tags, move the data, copy the magnet, open the folder or delete.
 
 Settings has these panes:
 
-- **General**: the download folder and the categories, each with an optional folder.
-- **Connection**: the listen port, DHT, UPnP and local peer discovery. A change restarts the engine.
+- **General**: the download folder and the categories, each with an optional folder. **Torrent copies** saves the `.torrent` of everything you add to a folder, and **Skip files named** leaves files such as `*.scr` out of new downloads.
+- **Connection**: the listen port, DHT, UPnP and local peer discovery. A change to these restarts the engine. **Tracker list** takes a web address and adds its trackers to new public torrents; seedfast fetches it once a day.
 - **Speed**: download and upload limits, and an alternative pair you can switch on.
 - **Seeding**: the share ratio and seeding time goals.
 - **Radarr and Sonarr**: the API server below.
@@ -83,9 +87,13 @@ seedfast stop 1a2b3c4d
 seedfast start all
 seedfast category Shows 1a2b3c4d
 seedfast delete --with-files 1a2b3c4d
+printf '%s' "$PASSWORD" | seedfast api-password
+seedfast config apply ./settings.toml
 ```
 
 `--filter` takes a category (with its subcategories), `state:NAME`, `tag:NAME` or `tracker:HOST`. A torrent is named by its hash or the first characters of it, as long as they match one torrent; `start` and `stop` also take `all`. `category` with an empty name (`seedfast category "" 1a2b3c4d`) removes the category. Exit codes: 0 done, 1 any other failure, 2 a bad request, 3 seedfast is not running.
+
+`api-password` reads the Radarr and Sonarr password from standard input and stores it in the keyring. `config apply` lays the settings in a TOML file over the ones in use and leaves the rest alone, so a file with two lines changes two settings. Torrent copies, skip patterns and the tracker list are off until set ([ADR 0006](docs/adr/0006-add-time-options-outside-the-engine-table.md)).
 
 With the Flatpak, run the same commands through it:
 

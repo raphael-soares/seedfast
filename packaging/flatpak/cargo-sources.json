@@ -6674,6 +6674,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/serde_ignored/serde_ignored-0.1.14.crate",
+        "sha256": "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798",
+        "dest": "cargo/vendor/serde_ignored-0.1.14"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798\", \"files\": {}}",
+        "dest": "cargo/vendor/serde_ignored-0.1.14",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate",
         "sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
         "dest": "cargo/vendor/serde_json-1.0.157"

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use librqbit::api::TorrentIdOrHash;
 
 use super::add::{AddSource, Placing};
-use super::{Engine, EngineError, id_of, placement};
+use super::{Engine, EngineError, id_of, placement, tracker_urls};
 use crate::store::Recovery;
 
 impl Engine {
@@ -36,6 +36,7 @@ impl Engine {
             .ok_or_else(|| EngineError::Invalid("The metadata is still on its way.".to_owned()))?;
         let stopped = handle.is_paused();
         let only_files = handle.only_files();
+        let trackers = tracker_urls(&handle);
         let output = handle.output_folder().to_path_buf();
         let place = placement(&handle);
         let own_folder = output != place.save_path;
@@ -90,6 +91,8 @@ impl Engine {
                 only_files,
                 stopped,
                 added_on: entry.added_on,
+                trackers: trackers.clone(),
+                as_is: true,
             }
         };
         let record = Recovery {
@@ -100,6 +103,7 @@ impl Engine {
             only_files: placing.only_files.clone(),
             stopped,
             added_on: placing.added_on,
+            trackers,
         };
         if let Err(err) = self.swap_out(hash, id, record).await {
             if let Some(target) = &moved_to
@@ -191,6 +195,8 @@ impl Engine {
             only_files: record.only_files,
             stopped: record.stopped,
             added_on: record.added_on,
+            trackers: record.trackers,
+            as_is: true,
         };
         self.add_at(
             hash,

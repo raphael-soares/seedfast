@@ -581,6 +581,92 @@ async fn tags_add_and_remove() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_created_tag_lists_without_a_torrent_and_survives_a_restart() {
+    let rig = rig().await;
+
+    let created = rig
+        .post("torrents/createTags", "tags=stalled, library,,")
+        .await;
+
+    assert_eq!(created.body, "Ok.");
+    assert_eq!(
+        rig.get("torrents/tags").await.json(),
+        serde_json::json!(["library", "stalled"])
+    );
+    rig.engine.stop().await.unwrap();
+    let mut config = Config::default();
+    config.engine.dht = false;
+    config.engine.upnp = false;
+    config.engine.lsd = false;
+    config.engine.listen_port = free_port();
+    let again = Engine::start(&Paths::under(rig.node.path()), &config)
+        .await
+        .unwrap();
+    assert_eq!(again.snapshot().tags, ["library", "stalled"]);
+    again.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_tag_takes_it_off_torrents() {
+    let rig = rig().await;
+    let hash = "6".repeat(40);
+    rig.post(
+        "torrents/add",
+        &format!("{}&tags=old,kept", magnet(&hash, "t")),
+    )
+    .await;
+
+    let deleted = rig.post("torrents/deleteTags", "tags=old").await;
+
+    assert_eq!(deleted.body, "Ok.");
+    assert_eq!(rig.get("torrents/info").await.json()[0]["tags"], "kept");
+    assert_eq!(
+        rig.get("torrents/tags").await.json(),
+        serde_json::json!(["kept"])
+    );
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transfer_info_has_the_status_and_speeds() {
+    let rig = rig().await;
+
+    let info = rig.get("transfer/info").await.json();
+    let anonymous = rig
+        .send(
+            Request::get("/api/v2/transfer/info")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+    assert_eq!(info["connection_status"], "connected");
+    let mut keys: Vec<&str> = info
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "connection_status",
+            "dht_nodes",
+            "dl_info_data",
+            "dl_info_speed",
+            "up_info_data",
+            "up_info_speed"
+        ]
+    );
+    for key in &keys[1..] {
+        assert!(info[*key].is_u64(), "{key} is {}", info[*key]);
+    }
+    assert_eq!(anonymous.status, StatusCode::FORBIDDEN);
+    rig.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn set_location_moves_data() {
     let rig = rig().await;
     let hash = rig.add_album().await;

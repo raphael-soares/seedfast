@@ -7,11 +7,13 @@ use std::io::{self, BufRead as _, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::engine::{AddRequest, AddSource, Engine, EngineError};
 use crate::model::{Filter, Torrent};
@@ -28,6 +30,8 @@ pub enum ControlError {
     InUse(PathBuf),
     #[error("seedfast closed the connection without answering")]
     Closed,
+    #[error("seedfast did not answer in time")]
+    TimedOut,
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("seedfast sent something unreadable: {0}")]
@@ -48,6 +52,39 @@ impl Target {
     pub fn from_file_bytes(bytes: &[u8]) -> Self {
         Self::File(hex::encode(bytes))
     }
+}
+
+/// A secret on the wire: it serializes as the plain string and `Debug`
+/// prints `"***"`, so it never reaches a log.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Hidden(pub String);
+
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"***\"")
+    }
+}
+
+/// What only the app's worker can do.
+#[derive(Debug)]
+pub enum HostRequest {
+    /// The reply's error is the text to show.
+    SetApiPassword {
+        password: Hidden,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    ApplyConfig {
+        toml: String,
+        reply: oneshot::Sender<Result<(), HostError>>,
+    },
+}
+
+/// Why the worker refused; each carries the text to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostError {
+    BadRequest(String),
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +120,14 @@ pub enum Request {
     SetCategory {
         hashes: Vec<String>,
         category: String,
+    },
+    /// Keeps the API password in the keyring and restarts the API.
+    ApiPassword {
+        password: Hidden,
+    },
+    /// A partial `config.toml` as text, laid over the settings in use.
+    ApplyConfig {
+        toml: String,
     },
 }
 
@@ -124,6 +169,7 @@ pub fn torrent_json(torrent: &Torrent) -> Value {
         "save_path": torrent.save_path,
         "added_on": torrent.added_on.as_second(),
         "completion_on": torrent.completion_on.map(jiff::Timestamp::as_second),
+        "last_activity": torrent.last_activity.map(jiff::Timestamp::as_second),
     })
 }
 
@@ -133,10 +179,42 @@ pub fn torrent_json(torrent: &Torrent) -> Value {
 /// [`ControlError::NotRunning`] when nothing listens on `socket`; the
 /// connection or the answer is broken otherwise.
 pub fn call(socket: &Path, request: &Request) -> Result<Response, ControlError> {
+    exchange(socket, request, None)
+}
+
+/// Like [`call`], giving up after `wait`.
+///
+/// # Errors
+/// As [`call`], and [`ControlError::TimedOut`] when no answer came in time.
+pub fn call_within(
+    socket: &Path,
+    request: &Request,
+    wait: Duration,
+) -> Result<Response, ControlError> {
+    exchange(socket, request, Some(wait)).map_err(|err| match err {
+        ControlError::Io(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            ControlError::TimedOut
+        }
+        other => other,
+    })
+}
+
+fn exchange(
+    socket: &Path,
+    request: &Request,
+    wait: Option<Duration>,
+) -> Result<Response, ControlError> {
     let mut stream = StdUnixStream::connect(socket).map_err(|err| match err.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ControlError::NotRunning,
         _ => ControlError::Io(err),
     })?;
+    stream.set_read_timeout(wait)?;
+    stream.set_write_timeout(wait)?;
     let mut line = serde_json::to_vec(request)?;
     line.push(b'\n');
     stream.write_all(&line)?;
@@ -149,13 +227,15 @@ pub fn call(socket: &Path, request: &Request) -> Result<Response, ControlError> 
 }
 
 /// Answers requests on `socket` until `shutdown` completes, then removes the
-/// socket. The socket's folder is created private to the user.
+/// socket. The socket's folder is created private to the user. Without a
+/// `host`, the requests only the app's worker can do are refused.
 ///
 /// # Errors
 /// The socket cannot be created, another app holds it, or accepting fails.
 pub async fn serve(
     engine: Engine,
     socket: &Path,
+    host: Option<mpsc::Sender<HostRequest>>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), ControlError> {
     let listener = bind(socket)?;
@@ -165,7 +245,7 @@ pub async fn serve(
             () = &mut shutdown => break Ok(()),
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    tokio::spawn(connection(engine.clone(), stream));
+                    tokio::spawn(connection(engine.clone(), host.clone(), stream));
                 }
                 Err(err) => break Err(ControlError::Io(err)),
             },
@@ -190,7 +270,7 @@ fn bind(socket: &Path) -> Result<UnixListener, ControlError> {
     Ok(UnixListener::bind(socket)?)
 }
 
-async fn connection(engine: Engine, stream: UnixStream) {
+async fn connection(engine: Engine, host: Option<mpsc::Sender<HostRequest>>, stream: UnixStream) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let mut line = Vec::new();
@@ -213,7 +293,7 @@ async fn connection(engine: Engine, stream: UnixStream) {
             continue;
         } else {
             match serde_json::from_slice::<Request>(&line) {
-                Ok(request) => answer(&engine, request).await,
+                Ok(request) => answer(&engine, host.as_ref(), request).await,
                 Err(err) => refuse(ErrorKind::BadRequest, format!("Not a valid request: {err}")),
             }
         };
@@ -240,8 +320,47 @@ fn engine_failure(err: &EngineError) -> Response {
     refuse(kind, err.to_string())
 }
 
-async fn answer(engine: &Engine, request: Request) -> Response {
+/// Hands `make`'s request to the worker and waits for its reply. `None`
+/// when there is no worker or it went away.
+async fn hosted<T>(
+    host: Option<&mpsc::Sender<HostRequest>>,
+    make: impl FnOnce(oneshot::Sender<T>) -> HostRequest,
+) -> Option<T> {
+    let (reply, answer) = oneshot::channel();
+    host?.send(make(reply)).await.ok()?;
+    answer.await.ok()
+}
+
+fn host_answer(result: Option<Result<(), HostError>>) -> Response {
+    match result {
+        Some(Ok(())) => Response::Ok(Value::Null),
+        Some(Err(HostError::BadRequest(message))) => refuse(ErrorKind::BadRequest, message),
+        Some(Err(HostError::Failed(message))) => refuse(ErrorKind::Engine, message),
+        None => refuse(ErrorKind::Engine, "Not available here.".to_owned()),
+    }
+}
+
+async fn answer(
+    engine: &Engine,
+    host: Option<&mpsc::Sender<HostRequest>>,
+    request: Request,
+) -> Response {
     match request {
+        Request::ApiPassword { password } => {
+            if password.0.is_empty() {
+                return refuse(ErrorKind::BadRequest, "The password is empty.".to_owned());
+            }
+            let result = hosted(host, |reply| HostRequest::SetApiPassword {
+                password,
+                reply,
+            })
+            .await
+            .map(|saved| saved.map_err(HostError::Failed));
+            host_answer(result)
+        }
+        Request::ApplyConfig { toml } => {
+            host_answer(hosted(host, |reply| HostRequest::ApplyConfig { toml, reply }).await)
+        }
         Request::List { filter } => {
             let mut torrents: Vec<Torrent> = engine
                 .snapshot()
@@ -351,6 +470,12 @@ mod tests {
                 hashes,
                 category: String::new(),
             },
+            Request::ApiPassword {
+                password: Hidden("hunter2".into()),
+            },
+            Request::ApplyConfig {
+                toml: "[adding]\nskip_patterns = [\"*.scr\"]\n".into(),
+            },
         ];
 
         for request in &requests {
@@ -376,6 +501,21 @@ mod tests {
             Request::List {
                 filter: Filter::All
             }
+        );
+    }
+
+    #[test]
+    fn debug_never_prints_the_password() {
+        let request = Request::ApiPassword {
+            password: Hidden("hunter2".into()),
+        };
+
+        let printed = format!("{request:?}");
+
+        assert!(!printed.contains("hunter2"), "{printed}");
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({"command": "api_password", "password": "hunter2"})
         );
     }
 
