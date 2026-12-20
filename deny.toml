@@ -24,6 +24,8 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained, pulled by zbus 5 (fastframe and accesskit)" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: unmaintained, pulled by zbus 5 (fastframe and accesskit)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: unmaintained, pulled by zbus 5 (fastframe and accesskit)" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, pulled by librqbit-dht 9.1 with no release that drops it" },
+    { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.4: the double free needs an element whose Drop panics; librqbit-utp 0.7 only buffers u8" },
 ]
 
 [bans]
