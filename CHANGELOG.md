@@ -1,0 +1,13 @@
+# Changelog
+
+## 1.0.0 (2026-12-20)
+
+
+### Features
+
+* seedfast, a BitTorrent client with its own engine ([#1](https://github.com/raphael-soares/seedfast/issues/1)) ([7a5b85e](https://github.com/raphael-soares/seedfast/commit/7a5b85ec57e36000e0dae9ceb0857bb8cfa03c15))
+
+
+### Documentation
+
+* add the seedfast design ([74e7c3c](https://github.com/raphael-soares/seedfast/commit/74e7c3c248ddb8e3ed1cdb73432221be6f629456))
