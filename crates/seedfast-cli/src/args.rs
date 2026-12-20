@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 
 /// A `BitTorrent` client for the shell. It steers the running seedfast app.
@@ -50,4 +52,17 @@ pub enum Command {
         #[arg(required = true)]
         hashes: Vec<String>,
     },
+    /// Set the password Radarr and Sonarr log in with, read from standard input.
+    ApiPassword,
+    /// Change settings without opening the window.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Lay the settings in a TOML file over the ones in use; the rest stay.
+    Apply { file: PathBuf },
 }

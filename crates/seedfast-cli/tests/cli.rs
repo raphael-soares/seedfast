@@ -1,12 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
+use std::io::Write as _;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use seedfast_core::config::Config;
-use seedfast_core::control;
+use seedfast_core::control::{self, HostError, HostRequest};
 use seedfast_core::engine::Engine;
 use seedfast_core::model::State;
 use seedfast_core::paths::Paths;
@@ -14,9 +15,11 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 struct App {
-    _dir: TempDir,
+    dir: TempDir,
     paths: Paths,
     engine: Engine,
+    /// What the CLI asked the app's worker for.
+    host: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<HostRequest>>,
 }
 
 fn free_port() -> u16 {
@@ -34,13 +37,28 @@ fn paths() -> (TempDir, Paths) {
 }
 
 fn seedfast(paths: &Paths, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_seedfast"))
+    seedfast_fed(paths, args, "")
+}
+
+/// Runs the CLI with `input` on its standard input.
+fn seedfast_fed(paths: &Paths, args: &[&str], input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_seedfast"))
         .args(args)
         .env_clear()
         .env("HOME", &paths.home)
         .env("XDG_RUNTIME_DIR", paths.runtime_dir.as_ref().unwrap())
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
         .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
 }
 
 impl App {
@@ -62,7 +80,10 @@ impl App {
         let socket = paths.control_socket();
         let served = engine.clone();
         let path = socket.clone();
-        tokio::spawn(async move { control::serve(served, &path, std::future::pending()).await });
+        let (to_host, host) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            control::serve(served, &path, Some(to_host), std::future::pending()).await
+        });
         for _ in 0..100 {
             if socket.exists() {
                 break;
@@ -70,21 +91,32 @@ impl App {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         Self {
-            _dir: dir,
+            dir,
             paths,
             engine,
+            host: tokio::sync::Mutex::new(host),
         }
     }
 
     async fn cli(&self, args: &[&str]) -> Output {
+        self.cli_fed(args, "").await
+    }
+
+    async fn cli_fed(&self, args: &[&str], input: &str) -> Output {
         let paths = self.paths.clone();
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let input = input.to_owned();
         tokio::task::spawn_blocking(move || {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            seedfast(&paths, &args)
+            seedfast_fed(&paths, &args, &input)
         })
         .await
         .unwrap()
+    }
+
+    /// The next request the CLI hands to the app's worker.
+    async fn asked(&self) -> HostRequest {
+        self.host.lock().await.recv().await.unwrap()
     }
 
     async fn list(&self) -> Vec<Value> {
@@ -237,5 +269,82 @@ async fn hashes_resolve_and_refusals_pick_the_exit_code() {
     assert_eq!(bad_state.status.code(), Some(2), "{bad_state:?}");
     assert_eq!(delete.status.code(), Some(0), "{delete:?}");
     assert!(app.list().await.is_empty());
+    app.engine.stop().await.unwrap();
+}
+
+#[test]
+fn api_password_without_the_app_exits_3() {
+    let (_dir, paths) = paths();
+
+    let output = seedfast_fed(&paths, &["api-password"], "hunter2\n");
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+}
+
+#[test]
+fn an_empty_password_exits_2() {
+    let (_dir, paths) = paths();
+
+    let output = seedfast_fed(&paths, &["api-password"], "\n");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(text(&output.stderr).contains("The password is empty."));
+}
+
+#[test]
+fn config_apply_without_the_app_exits_3() {
+    let (dir, paths) = paths();
+    let file = dir.path().join("partial.toml");
+    std::fs::write(&file, "[api]\nenabled = true\n").unwrap();
+
+    let output = seedfast(&paths, &["config", "apply", file.to_str().unwrap()]);
+    let unreadable = seedfast(&paths, &["config", "apply", "/nonexistent/partial.toml"]);
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(unreadable.status.code(), Some(2), "{unreadable:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_apply_reports_the_unknown_keys() {
+    let app = App::start().await;
+    let file = app.dir.path().join("partial.toml");
+    std::fs::write(&file, "[nope]\nx = 1\n").unwrap();
+
+    let args = ["config", "apply", file.to_str().unwrap()];
+
+    let (output, request) = tokio::join!(app.cli(&args), async {
+        let HostRequest::ApplyConfig { toml, reply } = app.asked().await else {
+            panic!("not a config");
+        };
+        reply
+            .send(Err(HostError::BadRequest("Unknown settings: nope".into())))
+            .unwrap();
+        toml
+    });
+
+    assert_eq!(request, "[nope]\nx = 1\n");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(text(&output.stderr).contains("Unknown settings: nope"));
+    app.engine.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn api_password_reaches_the_app() {
+    let app = App::start().await;
+
+    let (output, password) = tokio::join!(app.cli_fed(&["api-password"], "hunter2\n"), async {
+        let HostRequest::SetApiPassword { password, reply } = app.asked().await else {
+            panic!("not a password");
+        };
+        reply.send(Ok(())).unwrap();
+        password.0
+    });
+
+    assert_eq!(password, "hunter2");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
     app.engine.stop().await.unwrap();
 }

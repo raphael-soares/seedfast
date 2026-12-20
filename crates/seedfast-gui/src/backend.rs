@@ -12,14 +12,18 @@ use fastframe_shell::Waker;
 use futures_util::future::select_all;
 use jiff::Timestamp;
 use seedfast_core::alerts::{Alert, Watch};
-use seedfast_core::config::Config;
+use seedfast_core::config::{Config, ConfigError};
+use seedfast_core::control::{HostError, HostRequest};
 use seedfast_core::engine::ticker::Ticker;
 use seedfast_core::engine::{AddRequest, AddSource, Engine, EngineError, Inspected};
 use seedfast_core::import::{self, ImportReport};
 use seedfast_core::paths::Paths;
 use seedfast_core::secret::Secrets;
 use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{
+    Receiver as HostReceiver, Sender as HostSender, UnboundedReceiver, UnboundedSender,
+    unbounded_channel,
+};
 use tokio::task::AbortHandle;
 
 use crate::gui_state::{self, GuiState};
@@ -38,6 +42,8 @@ const NOT_RUNNING: &str = "The torrent engine is not running.";
 const OPENER: &str = "xdg-open";
 /// The keyring item of the API password.
 const API_SECRET: &str = "api";
+/// Requests from the control socket waiting for the worker.
+const HOST_QUEUE: usize = 8;
 /// A `.torrent` larger than this is not a torrent file.
 const TORRENT_FILE_LIMIT: u64 = 32 * 1024 * 1024;
 
@@ -306,11 +312,19 @@ struct Worker {
     api: Option<tokio::task::JoinHandle<()>>,
     secrets: Arc<dyn Secrets>,
     last_snapshot: Option<Instant>,
+    /// What the control socket hands requests to.
+    host: HostSender<HostRequest>,
 }
 
 impl Worker {
-    fn new(paths: Paths, secrets: Box<dyn Secrets>, emitter: Emitter) -> Self {
+    fn new(
+        paths: Paths,
+        secrets: Box<dyn Secrets>,
+        emitter: Emitter,
+        host: HostSender<HostRequest>,
+    ) -> Self {
         Self {
+            host,
             paths: Arc::new(paths),
             emitter,
             visible: true,
@@ -341,7 +355,11 @@ impl Worker {
             Ok(engine) => {
                 self.watch = Watch::new(stall_after(&config));
                 self.ticker = Ticker::default();
-                self.control = Some(serve_control(engine.clone(), self.paths.control_socket()));
+                self.control = Some(serve_control(
+                    engine.clone(),
+                    self.paths.control_socket(),
+                    self.host.clone(),
+                ));
                 self.engine = Some(engine);
                 self.last_snapshot = None;
                 self.emitter.send(Event::Running(config.clone()));
@@ -394,7 +412,9 @@ impl Worker {
         }));
     }
 
-    async fn set_api_password(&mut self, password: String) {
+    /// Keeps the password in the keyring (empty removes it) and restarts
+    /// the API. The error is the text to show.
+    async fn set_api_password(&mut self, password: String) -> Result<(), String> {
         let secrets = Arc::clone(&self.secrets);
         let url = format!("http://{}:{}", self.config.api.bind, self.config.api.port);
         let saved = outside_runtime(move || {
@@ -405,11 +425,39 @@ impl Worker {
             }
         })
         .await;
-        if let Some(Err(err)) = saved {
-            self.emitter
-                .send(Event::Failed(format!("Cannot keep the password: {err}")));
-        }
         self.restart_api().await;
+        match saved {
+            Some(Ok(())) => Ok(()),
+            Some(Err(err)) => Err(format!("Cannot keep the password: {err}")),
+            None => Err("Cannot keep the password: the keyring did not answer.".to_owned()),
+        }
+    }
+
+    /// Runs what the control socket asked for and answers it.
+    async fn host(&mut self, request: HostRequest) {
+        match request {
+            HostRequest::SetApiPassword { password, reply } => {
+                let result = if password.0.is_empty() {
+                    Err("The password is empty.".to_owned())
+                } else {
+                    self.set_api_password(password.0).await
+                };
+                let _ = reply.send(result);
+            }
+            HostRequest::ApplyConfig { toml, reply } => {
+                let _ = reply.send(self.apply_config(&toml).await);
+            }
+        }
+    }
+
+    async fn apply_config(&mut self, toml: &str) -> Result<(), HostError> {
+        let config = self.config.merged(toml).map_err(|err| match err {
+            ConfigError::Parse(_) | ConfigError::UnknownKeys(_) => {
+                HostError::BadRequest(err.to_string())
+            }
+            ConfigError::Io { .. } => HostError::Failed(err.to_string()),
+        })?;
+        self.save_config(config).await.map_err(HostError::Failed)
     }
 
     fn save_category(&self, name: &str, folder: Option<PathBuf>) {
@@ -574,25 +622,27 @@ impl Worker {
         }
     }
 
-    async fn save_config(&mut self, config: Config) {
+    /// Writes the settings and puts them to use. The error is the text to
+    /// show; nothing changed then.
+    async fn save_config(&mut self, config: Config) -> Result<(), String> {
         let path_owner = Arc::clone(&self.paths);
         let saved = config.clone();
         match blocking(move || saved.save(&path_owner)).await {
             Some(Ok(())) => {}
-            Some(Err(err)) => {
-                self.emitter.send(Event::Failed(err.to_string()));
-                return;
-            }
-            None => return,
+            Some(Err(err)) => return Err(err.to_string()),
+            None => return Err("Saving the settings stopped unexpectedly.".to_owned()),
         }
         let restart = self.engine.is_none() || config.engine != self.config.engine;
         if restart {
             self.stop_engine().await;
             self.start_engine().await;
-            return;
+            return Ok(());
         }
         if let Some(engine) = &self.engine {
             engine.set_limits(&config.limits);
+            if config.adding != self.config.adding {
+                engine.set_adding(&config.adding);
+            }
         }
         if config.notifications != self.config.notifications {
             self.watch = Watch::new(stall_after(&config));
@@ -603,6 +653,7 @@ impl Worker {
             self.restart_api().await;
         }
         self.emitter.send(Event::Running(self.config.clone()));
+        Ok(())
     }
 
     fn save_gui(&self, state: &GuiState) {
@@ -677,10 +728,14 @@ impl Terminate {
 }
 
 /// The socket the CLI talks to, until the engine stops.
-fn serve_control(engine: Engine, socket: PathBuf) -> tokio::task::JoinHandle<()> {
+fn serve_control(
+    engine: Engine,
+    socket: PathBuf,
+    host: HostSender<HostRequest>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         if let Err(err) =
-            seedfast_core::control::serve(engine, &socket, std::future::pending()).await
+            seedfast_core::control::serve(engine, &socket, Some(host), std::future::pending()).await
         {
             log::warn!("the command line cannot reach seedfast: {err}");
         }
@@ -809,7 +864,9 @@ async fn run(
 ) {
     follow_appearance(emitter.clone());
     let mut terminate = Terminate::install();
-    let mut worker = Worker::new(paths, secrets, emitter);
+    let (host, mut host_requests): (_, HostReceiver<HostRequest>) =
+        tokio::sync::mpsc::channel(HOST_QUEUE);
+    let mut worker = Worker::new(paths, secrets, emitter, host);
     worker.start_engine().await;
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -830,8 +887,16 @@ async fn run(
                     Command::Inspect(source) => worker.inspect(source),
                     Command::CancelInspect => worker.cancel_inspect(),
                     Command::Detail(hash) => worker.show_detail(hash),
-                    Command::SaveConfig(config) => worker.save_config(config).await,
-                    Command::SetApiPassword(password) => worker.set_api_password(password).await,
+                    Command::SaveConfig(config) => {
+                        if let Err(reason) = worker.save_config(config).await {
+                            worker.emitter.send(Event::Failed(reason));
+                        }
+                    }
+                    Command::SetApiPassword(password) => {
+                        if let Err(reason) = worker.set_api_password(password).await {
+                            worker.emitter.send(Event::Failed(reason));
+                        }
+                    }
                     Command::SaveCategory { name, folder } => worker.save_category(&name, folder),
                     Command::RemoveCategory(name) => worker.remove_category(name),
                     Command::Import(folder) => worker.import(folder),
@@ -846,6 +911,7 @@ async fn run(
                     Command::ReloadThemes => worker.reload_themes(),
                 }
             }
+            Some(request) = host_requests.recv() => worker.host(request).await,
             () = terminate.requested() => worker.emitter.send(Event::Terminate),
             _ = tick.tick() => worker.tick().await,
         }
@@ -858,6 +924,7 @@ mod tests {
     use std::net::TcpListener;
     use std::path::Path;
 
+    use seedfast_core::control::Hidden;
     use seedfast_core::secret::Memory;
 
     use super::*;
@@ -868,7 +935,13 @@ mod tests {
             events,
             waker: Waker::default(),
         };
-        let worker = Worker::new(Paths::under(root), Box::new(Memory::default()), emitter);
+        let (host, _) = tokio::sync::mpsc::channel(HOST_QUEUE);
+        let worker = Worker::new(
+            Paths::under(root),
+            Box::new(Memory::default()),
+            emitter,
+            host,
+        );
         (worker, receiver)
     }
 
@@ -924,7 +997,7 @@ mod tests {
         assert!(worker.engine.is_none());
 
         let fixed = offline_config(free_port());
-        worker.save_config(fixed.clone()).await;
+        worker.save_config(fixed.clone()).await.unwrap();
 
         let running: Vec<_> = events
             .try_iter()
@@ -935,6 +1008,116 @@ mod tests {
             .collect();
         assert_eq!(running, [fixed]);
         assert!(worker.engine.is_some());
+        worker.stop_engine().await;
+    }
+
+    async fn login(port: u16, password: &str) -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let body = format!("username=admin&password={password}");
+        let request = format!(
+            "POST /api/v2/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        for _ in 0..100 {
+            let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            };
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            return answer;
+        }
+        panic!("the API never listened on {port}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_socket_sets_the_password_and_the_api_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = offline_config(free_port());
+        config.api.enabled = true;
+        config.api.port = free_port();
+        config.save(&Paths::under(dir.path())).unwrap();
+        let (mut worker, events) = worker(dir.path());
+        worker.start_engine().await;
+        let (reply, answer) = tokio::sync::oneshot::channel();
+
+        worker
+            .host(HostRequest::SetApiPassword {
+                password: Hidden("hunter2".into()),
+                reply,
+            })
+            .await;
+
+        assert_eq!(answer.await.unwrap(), Ok(()));
+        assert!(login(config.api.port, "hunter2").await.ends_with("Ok."));
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::ApiPassword(true)))
+        );
+        worker.stop_engine().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn applying_adding_settings_keeps_the_engine_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path());
+        offline_config(free_port()).save(&paths).unwrap();
+        let (mut worker, events) = worker(dir.path());
+        worker.start_engine().await;
+        let hash = "a".repeat(40);
+        let engine = worker.engine.clone().unwrap();
+        engine
+            .add(AddRequest::new(AddSource::Magnet(format!(
+                "magnet:?xt=urn:btih:{hash}"
+            ))))
+            .await
+            .unwrap();
+        events.try_iter().for_each(drop);
+
+        let applied = worker
+            .apply_config("[adding]\nskip_patterns = [\"*.scr\"]\n")
+            .await;
+
+        assert_eq!(applied, Ok(()));
+        let running: Vec<Config> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Running(config) => Some(config),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].adding.skip_patterns, ["*.scr"]);
+        assert!(engine.lookup(&hash), "the engine restarted");
+        assert_eq!(
+            Config::load(&paths).unwrap().adding.skip_patterns,
+            ["*.scr"]
+        );
+        worker.stop_engine().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn applying_an_unknown_key_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path());
+        offline_config(free_port()).save(&paths).unwrap();
+        let (mut worker, _events) = worker(dir.path());
+        worker.start_engine().await;
+
+        let applied = worker
+            .apply_config("[api]\nenabled = true\n[nope]\nx = 1\n")
+            .await;
+
+        assert_eq!(
+            applied,
+            Err(HostError::BadRequest("Unknown settings: nope".into()))
+        );
+        assert!(!Config::load(&paths).unwrap().api.enabled);
+        assert!(!worker.config.api.enabled);
         worker.stop_engine().await;
     }
 
