@@ -156,7 +156,60 @@ fn every_file_starts_checked_and_adding_keeps_them_all() {
     assert_eq!(
         actions(&harness),
         [AddAction::Confirm {
-            only_files: None,
+            only_files: Some(vec![0, 1, 2]),
+            stopped: false
+        }]
+    );
+}
+
+fn with_a_skipped_file() -> InspectState {
+    let mut skipped = file(1, "setup.scr", 40_000);
+    skipped.wanted = false;
+    inspected(vec![file(0, "movie.mkv", 1_000_000_000), skipped])
+}
+
+#[test]
+fn skipped_files_show_unticked() {
+    let harness = sheet(with_source(with_a_skipped_file()), &[]);
+
+    let skipped = harness.get_by_label("Include setup.scr");
+    assert_eq!(
+        skipped.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::False)
+    );
+    assert!(
+        harness
+            .query_by_label("1 of 2 files, 1.0 GB selected")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_file_ticked_back_is_sent_as_wanted() {
+    let mut harness = sheet(with_source(with_a_skipped_file()), &[]);
+
+    click(&mut harness, "Include setup.scr");
+    click(&mut harness, "Add");
+
+    assert_eq!(
+        actions(&harness),
+        [AddAction::Confirm {
+            only_files: Some(vec![0, 1]),
+            stopped: false
+        }]
+    );
+}
+
+#[test]
+fn an_untouched_sheet_sends_its_selection() {
+    let mut harness = sheet(with_source(with_a_skipped_file()), &[]);
+
+    click(&mut harness, "Add");
+
+    assert_eq!(
+        actions(&harness),
+        [AddAction::Confirm {
+            only_files: Some(vec![0]),
             stopped: false
         }]
     );
@@ -240,7 +293,7 @@ fn start_right_away_off_adds_stopped() {
     assert_eq!(
         actions(&harness),
         [AddAction::Confirm {
-            only_files: None,
+            only_files: Some(vec![0, 1, 2]),
             stopped: true
         }]
     );

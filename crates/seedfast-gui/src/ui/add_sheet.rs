@@ -25,8 +25,8 @@ const PATH_RESET: f32 = 32.0;
 #[derive(Clone)]
 struct Draft {
     magnet: String,
-    /// `FileEntry::index` of every file left out.
-    unchecked: BTreeSet<usize>,
+    /// `FileEntry::index` of every file whose tick differs from its `wanted`.
+    flipped: BTreeSet<usize>,
     start: bool,
     focused: bool,
 }
@@ -35,7 +35,7 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             magnet: String::new(),
-            unchecked: BTreeSet::new(),
+            flipped: BTreeSet::new(),
             start: true,
             focused: false,
         }
@@ -189,23 +189,36 @@ fn review(
     }
 }
 
+fn included(file: &FileEntry, draft: &Draft) -> bool {
+    file.wanted != draft.flipped.contains(&file.index)
+}
+
+fn flip_where(inspected: &Inspected, flip: impl Fn(&FileEntry) -> bool) -> BTreeSet<usize> {
+    inspected
+        .files
+        .iter()
+        .filter(|file| flip(file))
+        .map(|file| file.index)
+        .collect()
+}
+
 fn kept(inspected: &Inspected, draft: &Draft) -> usize {
     inspected
         .files
         .iter()
-        .filter(|file| !draft.unchecked.contains(&file.index))
+        .filter(|file| included(file, draft))
         .count()
 }
 
-/// `None` when every file is wanted or the files are not known yet.
+/// The files left ticked; `None` while the files are not known yet.
 fn only_files(inspected: Option<&Inspected>, draft: &Draft) -> Option<Vec<usize>> {
-    let files = &inspected?.files;
-    let keep: Vec<usize> = files
+    let keep = inspected?
+        .files
         .iter()
-        .filter(|file| !draft.unchecked.contains(&file.index))
+        .filter(|file| included(file, draft))
         .map(|file| file.index)
         .collect();
-    (keep.len() < files.len()).then_some(keep)
+    Some(keep)
 }
 
 fn heading(ui: &mut Ui, text: &str) {
@@ -328,10 +341,10 @@ fn files(ui: &mut Ui, palette: &Palette, inspected: &Inspected, draft: &mut Draf
         heading(ui, "Files");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::secondary_button(ui, "Select None").clicked() {
-                draft.unchecked = inspected.files.iter().map(|file| file.index).collect();
+                draft.flipped = flip_where(inspected, |file| file.wanted);
             }
             if widgets::secondary_button(ui, "Select All").clicked() {
-                draft.unchecked.clear();
+                draft.flipped = flip_where(inspected, |file| !file.wanted);
             }
         });
     });
@@ -347,10 +360,7 @@ fn files(ui: &mut Ui, palette: &Palette, inspected: &Inspected, draft: &mut Draf
                 }
             });
     });
-    let chosen = inspected
-        .files
-        .iter()
-        .filter(|file| !draft.unchecked.contains(&file.index));
+    let chosen = inspected.files.iter().filter(|file| included(file, draft));
     let (count, bytes) = chosen.fold((0_usize, 0_u64), |(count, bytes), file| {
         (count + 1, bytes + file.size)
     });
@@ -376,7 +386,7 @@ fn file_row(ui: &mut Ui, palette: &Palette, file: &FileEntry, draft: &mut Draft)
         egui::vec2(ui.available_width(), FILE_ROW),
         Layout::left_to_right(Align::Center),
         |ui| {
-            let mut checked = !draft.unchecked.contains(&file.index);
+            let mut checked = included(file, draft);
             ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, palette.dim);
             let response = ui.checkbox(&mut checked, "");
             response.widget_info(|| {
@@ -387,12 +397,8 @@ fn file_row(ui: &mut Ui, palette: &Palette, file: &FileEntry, draft: &mut Draft)
                     format!("Include {path}"),
                 )
             });
-            if response.changed() {
-                if checked {
-                    draft.unchecked.remove(&file.index);
-                } else {
-                    draft.unchecked.insert(file.index);
-                }
+            if response.changed() && !draft.flipped.remove(&file.index) {
+                draft.flipped.insert(file.index);
             }
             let name_width = (ui.available_width() - SIZE_WIDTH - space::S).max(0.0);
             ui.allocate_ui_with_layout(

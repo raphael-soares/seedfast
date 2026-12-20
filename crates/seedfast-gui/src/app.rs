@@ -846,6 +846,12 @@ impl App {
                     self.backend.send(Command::SaveConfig(config));
                 }
             }
+            FolderPurpose::TorrentCopies => {
+                if let Some(mut config) = self.config.clone() {
+                    config.adding.torrent_copy_dir = path;
+                    self.backend.send(Command::SaveConfig(config));
+                }
+            }
             FolderPurpose::CategoryFolder(name) => {
                 self.backend.send(Command::SaveCategory {
                     name,

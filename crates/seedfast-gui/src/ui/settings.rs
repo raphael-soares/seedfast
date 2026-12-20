@@ -22,6 +22,7 @@ const CHOOSE: &str = "Choose\u{2026}";
 const SPEED_UNIT: &str = "KB/s";
 const MINUTES_UNIT: &str = "min";
 const ADDRESS_WIDTH: f32 = 140.0;
+const SKIP_PATTERNS: &str = "Skip files named";
 
 type LimitSetter = fn(&mut Config, Option<u64>);
 
@@ -285,7 +286,54 @@ impl Pane<'_> {
                 self.save(|config| config.engine.download_dir.clear());
             }
         });
+        self.torrent_copies(ui);
+        self.skip_patterns(ui);
         self.categories(ui);
+    }
+
+    fn torrent_copies(&mut self, ui: &mut Ui) {
+        let folder = &self.config.adding.torrent_copy_dir;
+        let on = !folder.as_os_str().is_empty();
+        let caption = if on {
+            folder.display().to_string()
+        } else {
+            "Saves the .torrent file of everything you add to this folder.".to_owned()
+        };
+        setting_row(ui, "Torrent copies", Some(&caption), |ui| {
+            if secondary_button(ui, CHOOSE).clicked() {
+                self.actions
+                    .push(Action::PickFolder(FolderPurpose::TorrentCopies));
+            }
+            if on && secondary_button(ui, "Turn Off").clicked() {
+                self.save(|config| config.adding.torrent_copy_dir.clear());
+            }
+        });
+    }
+
+    fn skip_patterns(&mut self, ui: &mut Ui) {
+        ui.add_space(space::S);
+        let mut text = match &self.drafts.field {
+            Some((label, draft)) if *label == SKIP_PATTERNS => draft.clone(),
+            _ => self.config.adding.skip_patterns.join("\n"),
+        };
+        let response = widgets::text_area(ui, SKIP_PATTERNS, &mut text, 3, "*.scr");
+        note(
+            ui,
+            "Files matching these patterns are not downloaded. One pattern per line, like *.scr.",
+        );
+        if response.changed() {
+            self.drafts.field = Some((SKIP_PATTERNS, text.clone()));
+        }
+        if response.lost_focus() {
+            self.drafts.field = None;
+            let patterns: Vec<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect();
+            self.save(|config| config.adding.skip_patterns = patterns);
+        }
     }
 
     fn categories(&mut self, ui: &mut Ui) {
@@ -372,6 +420,12 @@ impl Pane<'_> {
             config.engine.lsd,
             |config, on| config.engine.lsd = on,
         );
+        let field = Field::new("Tracker list", "", "Off")
+            .caption("Adds the trackers from this address to new public torrents.")
+            .width(size::SETTING_COMBO);
+        if let Some(url) = self.field(ui, &field, config.adding.tracker_list_url.clone()) {
+            self.save(|config| config.adding.tracker_list_url = url);
+        }
     }
 
     fn speed(&mut self, ui: &mut Ui) {

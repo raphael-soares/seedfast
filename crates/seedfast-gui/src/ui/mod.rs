@@ -123,6 +123,7 @@ pub enum FolderPurpose {
     AddSavePath,
     Move(Vec<String>),
     DownloadDir,
+    TorrentCopies,
     CategoryFolder(String),
     Import,
 }
