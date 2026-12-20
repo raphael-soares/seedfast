@@ -55,6 +55,7 @@ fn torrent_json(torrent: &Torrent) -> Value {
         "tags": torrent.tags.join(", "),
         "added_on": seconds(torrent.added_on),
         "completion_on": torrent.completion_on.map_or(-1, seconds),
+        "last_activity": torrent.last_activity.map_or_else(|| seconds(torrent.added_on), seconds),
         "save_path": torrent.save_path.to_string_lossy(),
         "content_path": torrent.content_path.to_string_lossy(),
         "downloaded": torrent.downloaded,
@@ -240,4 +241,30 @@ pub(crate) async fn files(State(app): State<AppState>, params: Params) -> Respon
 
 pub(crate) async fn tags(State(app): State<AppState>) -> Response {
     json(&json!(model::tags(&app.engine().snapshot().torrents)))
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use super::*;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap_or_default()
+    }
+
+    #[test]
+    fn last_activity_is_the_stamp_or_when_it_was_added() {
+        let never = Torrent {
+            added_on: at(1_700_000_000),
+            ..Torrent::default()
+        };
+        let moved = Torrent {
+            last_activity: Some(at(1_700_000_300)),
+            ..never.clone()
+        };
+
+        assert_eq!(torrent_json(&never)["last_activity"], 1_700_000_000);
+        assert_eq!(torrent_json(&moved)["last_activity"], 1_700_000_300);
+    }
 }

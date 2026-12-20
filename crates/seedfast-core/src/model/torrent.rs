@@ -171,6 +171,8 @@ pub struct Torrent {
     pub tags: Vec<String>,
     pub added_on: Timestamp,
     pub completion_on: Option<Timestamp>,
+    /// When it last sent or received data; `None` is never.
+    pub last_activity: Option<Timestamp>,
     pub save_path: PathBuf,
     /// The torrent's folder for a multi-file torrent, its file otherwise.
     pub content_path: PathBuf,

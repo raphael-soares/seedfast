@@ -46,6 +46,8 @@ pub struct Entry {
     pub downloaded_live: u64,
     /// The user moved it, so a category change leaves its files alone.
     pub moved_by_hand: bool,
+    /// When it last sent or received data; `None` is never.
+    pub last_activity: Option<Timestamp>,
 }
 
 /// A magnet whose metadata is still on its way. It stays out of the engine
@@ -224,6 +226,7 @@ mod tests {
                 uploaded_live: 3,
                 downloaded_live: 4,
                 moved_by_hand: true,
+                last_activity: Some(at(1_700_000_300)),
             },
         );
         store.pending.insert(

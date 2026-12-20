@@ -458,6 +458,7 @@ impl Engine {
             tags: entry.tags.into_iter().collect(),
             added_on: entry.added_on,
             completion_on: entry.completed_on,
+            last_activity: entry.last_activity,
             save_path: place.save_path,
             content_path: place.content_path,
             downloaded,

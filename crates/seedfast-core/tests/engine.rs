@@ -288,6 +288,25 @@ async fn adding_a_known_hash_is_refused_before_touching_the_session() {
     engine.stop().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_activity_comes_back_after_a_restart() {
+    let (node, engine, _, hash, _) = seeder().await;
+    assert_eq!(until(&engine, &hash, |_| true).await.last_activity, None);
+    engine.stop().await.unwrap();
+    let moved_at = jiff::Timestamp::from_second(1_700_000_300).unwrap();
+    edit_store(&node, |store| {
+        store.entries.get_mut(&hash).unwrap().last_activity = Some(moved_at);
+    });
+
+    let engine = node.start().await;
+
+    assert_eq!(
+        until(&engine, &hash, |_| true).await.last_activity,
+        Some(moved_at)
+    );
+    engine.stop().await.unwrap();
+}
+
 const MAGNET_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn stored(node: &Node) -> Store {

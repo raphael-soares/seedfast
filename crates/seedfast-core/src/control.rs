@@ -124,6 +124,7 @@ pub fn torrent_json(torrent: &Torrent) -> Value {
         "save_path": torrent.save_path,
         "added_on": torrent.added_on.as_second(),
         "completion_on": torrent.completion_on.map(jiff::Timestamp::as_second),
+        "last_activity": torrent.last_activity.map(jiff::Timestamp::as_second),
     })
 }
 
