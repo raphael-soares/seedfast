@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use egui::{Frame, Id, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use seedfast_core::model::{CategoryNode, Filter, StateFilter, Torrent};
 
-use super::widgets::{SidebarRow, fold_clicked, sidebar_row};
+use super::widgets::{SidebarRow, sidebar_row};
 use super::{Action, DraggedCategory, DraggedTorrents, ViewModel, menu};
 use crate::backend::Op;
 use crate::gui_state::{SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH};
@@ -341,14 +341,11 @@ impl Sidebar<'_> {
             title: &node.name,
             selected: exact || hidden_inside,
             depth,
-            fold: has_children.then_some(open),
             draggable: true,
             ..SidebarRow::default()
         };
         let response = sidebar_row(ui, &row);
-        if has_children && fold_clicked(&response) {
-            set_open(ui, id, !open);
-        } else if response.clicked() {
+        if response.clicked() {
             if has_children {
                 set_open(ui, id, !(exact && open));
             }
