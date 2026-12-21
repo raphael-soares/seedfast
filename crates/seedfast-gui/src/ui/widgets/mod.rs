@@ -41,7 +41,7 @@ pub use sidebar_row::{SidebarRow, fold_clicked, sidebar_row};
 pub use status_badge::{BadgeSize, status_badge};
 pub use switch::{switch, toggle};
 pub use text_area::text_area;
-pub use text_field::{inline_field, secret_field, text_field};
+pub use text_field::{filling_field, inline_field, secret_field, text_field};
 pub use toolbar::toolbar;
 pub use warning_row::warning_row;
 

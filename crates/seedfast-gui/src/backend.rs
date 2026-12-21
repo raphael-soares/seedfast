@@ -113,6 +113,8 @@ pub enum Command {
     /// Reads a `.torrent` the user dropped or another process handed over.
     LoadTorrent(PathBuf),
     OpenFolder(PathBuf),
+    /// Asks how much room the disk of a folder has.
+    FreeSpace(PathBuf),
     SaveGui(GuiState),
     ReloadThemes,
     Shutdown,
@@ -135,6 +137,11 @@ pub enum Event {
     FolderPicked {
         purpose: FolderPurpose,
         path: Option<PathBuf>,
+    },
+    /// Bytes left on the disk of `path`; `None` when it cannot be asked.
+    FreeSpace {
+        path: PathBuf,
+        free: Option<u64>,
     },
     /// A `.torrent` file's name and bytes.
     TorrentLoaded {
@@ -806,6 +813,18 @@ fn pick_folder(purpose: FolderPurpose, emitter: Emitter) {
     });
 }
 
+fn free_space_of(path: PathBuf, emitter: Emitter) {
+    tokio::spawn(async move {
+        let asked = blocking(move || {
+            let free = disk::free_space(&path);
+            (path, free)
+        });
+        if let Some((path, free)) = asked.await {
+            emitter.send(Event::FreeSpace { path, free });
+        }
+    });
+}
+
 fn pick_torrent_file(emitter: Emitter) {
     tokio::spawn(async move {
         let picked = rfd::AsyncFileDialog::new()
@@ -960,6 +979,7 @@ async fn run(
                         tokio::spawn(async move { load_torrent(path, &emitter).await });
                     }
                     Command::OpenFolder(path) => open_folder(path, worker.emitter.clone()),
+                    Command::FreeSpace(path) => free_space_of(path, worker.emitter.clone()),
                     Command::SaveGui(state) => worker.save_gui(&state),
                     Command::ReloadThemes => worker.reload_themes(),
                 }

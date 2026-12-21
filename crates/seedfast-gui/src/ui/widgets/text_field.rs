@@ -43,6 +43,12 @@ pub fn inline_field(
     response
 }
 
+/// An [`inline_field`] that takes the room left in its row.
+pub fn filling_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> egui::Response {
+    let width = ui.available_width() - 2.0 * f32::from(PADDING) - 2.0;
+    inline_field(ui, label, value, hint, width.max(0.0))
+}
+
 fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, secret: bool) -> egui::Response {
     let palette = palette_of(ui);
     ui.vertical(|ui| {

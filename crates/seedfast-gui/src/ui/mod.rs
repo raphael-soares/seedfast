@@ -17,7 +17,7 @@ pub mod toolbar;
 pub mod widgets;
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::Ui;
@@ -25,6 +25,7 @@ use jiff::Timestamp;
 use seedfast_core::config::Config;
 use seedfast_core::engine::{AddSource, Inspected};
 use seedfast_core::import::{ImportReport, Source};
+use seedfast_core::magnet::info_hash_of_magnet;
 use seedfast_core::model::{Filter, Torrent};
 
 use crate::backend::Op;
@@ -47,28 +48,42 @@ pub enum InspectState {
 }
 
 /// The add sheet while it is open.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AddView {
     /// `None` until a magnet is pasted or a file chosen.
     pub source: Option<AddSource>,
+    /// The info-hash of `source`; empty without one.
+    pub hash: String,
     /// What the sheet calls the torrent before its name is known: the
     /// magnet's `dn` or the file's name.
     pub label: String,
     pub inspect: Option<InspectState>,
     pub category: String,
+    /// In the order they were added, each once.
+    pub tags: Vec<String>,
     /// A folder the user chose; `None` uses the category's folder.
     pub save_path: Option<PathBuf>,
+    /// Bytes left on the disk of the folder the torrent goes to; `None`
+    /// until the backend answers.
+    pub free: Option<u64>,
 }
 
 impl AddView {
     #[must_use]
     pub fn new(category: String) -> Self {
         Self {
-            source: None,
-            label: String::new(),
-            inspect: None,
             category,
-            save_path: None,
+            ..Self::default()
+        }
+    }
+
+    /// Where the torrent goes: the chosen folder, else the category's.
+    /// `None` until the engine has said which folders it uses.
+    #[must_use]
+    pub fn folder<'a>(&'a self, snapshot: Option<&'a Snapshot>) -> Option<&'a Path> {
+        match &self.save_path {
+            Some(chosen) => Some(chosen),
+            None => snapshot.map(|snapshot| snapshot.folder_for(&self.category)),
         }
     }
 }
@@ -84,6 +99,8 @@ pub enum AddAction {
     PickSavePath,
     /// Back to the category's folder.
     ClearSavePath,
+    AddTag(String),
+    RemoveTag(String),
     Confirm {
         /// `None` downloads every file.
         only_files: Option<Vec<usize>>,
@@ -188,6 +205,8 @@ pub struct ViewModel {
     /// The configuration the engine started with, or failed to start with;
     /// `None` until the first answer.
     pub config: Option<Config>,
+    /// The user's home folder, which paths show as `~`.
+    pub home: PathBuf,
     pub sidebar_width: f32,
     pub filter: Filter,
     /// The search field's text; matches names, case-insensitive.
@@ -294,6 +313,8 @@ pub enum Action {
     Undo,
     OpenAdd,
     Add(AddAction),
+    /// A magnet pasted outside any field: opens the add sheet with it.
+    AddMagnet(String),
     /// Asks whether to delete the files too.
     AskDelete(Vec<String>),
     CancelDelete,
@@ -332,6 +353,9 @@ pub enum Action {
 pub fn root(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
     let palette = theme::palette(ui.ctx());
     let mut actions = sidebar::show(ui, vm);
+    if let Some(magnet) = pasted_magnet(ui, vm) {
+        actions.push(Action::AddMagnet(magnet));
+    }
     actions.extend(toolbar::show(ui, vm));
     if let Some(lines) = &vm.log {
         actions.extend(log::show(ui, lines));
@@ -374,4 +398,24 @@ pub fn root(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
         actions.extend(toast::show(ui, text));
     }
     actions
+}
+
+/// The magnet of a paste that no field took, while the list is the only
+/// thing on screen.
+fn pasted_magnet(ui: &Ui, vm: &ViewModel) -> Option<String> {
+    let covered =
+        vm.add.is_some() || vm.detail.is_some() || vm.settings.is_some() || vm.deleting.is_some();
+    let online = vm.snapshot.is_some() && vm.engine_failed.is_none();
+    if covered || !online || ui.ctx().text_edit_focused() {
+        return None;
+    }
+    ui.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Paste(text) => {
+                let text = text.trim();
+                info_hash_of_magnet(text).map(|_| text.to_owned())
+            }
+            _ => None,
+        })
+    })
 }

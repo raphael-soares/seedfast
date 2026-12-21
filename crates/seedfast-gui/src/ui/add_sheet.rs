@@ -1,81 +1,187 @@
-//! The Add Torrent sheet: a magnet or a file first, then where the torrent
-//! goes and which of its files to keep.
+//! The Add Torrent sheet: the link or file on top, where the torrent goes on
+//! the left and what is inside it on the right.
 
 use std::collections::BTreeSet;
 
-use egui::{Align, Context, Id, Key, Layout, RichText, Stroke, Ui, WidgetInfo, WidgetType};
-use seedfast_core::engine::{FileEntry, Inspected};
+use egui::{
+    Align, Context, Id, Key, Label, Layout, Modifiers, RichText, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2, WidgetInfo, WidgetType,
+};
+use seedfast_core::engine::{AddSource, FileEntry, Inspected};
+use seedfast_core::magnet::info_hash_of_magnet;
 use seedfast_core::model::CategoryNode;
 
+use super::file_tree;
+use super::tag_editor::{self, TagChange};
 use super::widgets::{self, SheetAction, SheetButtons};
 use super::{Action, AddAction, AddView, InspectState, ViewModel, format};
 use crate::icons::Icon;
-use crate::theme::{self, Palette, size, space};
+use crate::theme::{self, Palette, radius, size, space};
 
 const TITLE: &str = "Add Torrent";
 const SHEET_ID: &str = "add-torrent";
-const UNCATEGORIZED: &str = "Uncategorized";
+const SHEET_WIDTH: f32 = 860.0;
+const OPTIONS_WIDTH: f32 = 300.0;
+const FILES_HEIGHT: f32 = 264.0;
 const FILE_ROW: f32 = 28.0;
-const SIZE_WIDTH: f32 = 80.0;
-const FILES_HEIGHT: f32 = 220.0;
-const PATH_BUTTONS: f32 = 110.0;
-const PATH_RESET: f32 = 32.0;
+const CAPTION_HEIGHT: f32 = 18.0;
+const SPINNER: f32 = 16.0;
+const UNCATEGORIZED: &str = "Uncategorized";
+/// How many frames after it opens the sheet takes a paste for the answer to
+/// its question about the clipboard: the answer comes with the next frame.
+const PROBE_FRAMES: u64 = 1;
 
 /// What the user has typed or ticked, kept while the sheet is open.
 #[derive(Clone)]
 struct Draft {
-    magnet: String,
+    link: String,
+    /// The torrent `flipped` is about.
+    source: Option<String>,
     /// `FileEntry::index` of every file whose tick differs from its `wanted`.
     flipped: BTreeSet<usize>,
     start: bool,
-    focused: bool,
+    focus_link: bool,
+    /// The frame that drew the sheet last; a gap means it opened again.
+    frame: u64,
+    probe_until: Option<u64>,
 }
 
-impl Default for Draft {
-    fn default() -> Self {
+impl Draft {
+    /// A sheet that opens empty asks for the clipboard, in case a magnet
+    /// waits there; the answer comes as a paste.
+    fn opened(ctx: &Context, add: &AddView, frame: u64) -> Self {
+        let empty = add.source.is_none() && add.inspect.is_none();
+        if empty {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ctx.request_repaint();
+        }
         Self {
-            magnet: String::new(),
+            link: String::new(),
+            source: None,
             flipped: BTreeSet::new(),
             start: true,
-            focused: false,
+            focus_link: empty,
+            frame,
+            probe_until: empty.then_some(frame + PROBE_FRAMES),
         }
+    }
+
+    /// The clipboard's answer when it is a magnet. It never reaches the
+    /// field: whatever else was copied is not typed into it.
+    fn clipboard_magnet(&mut self, ctx: &Context) -> Option<String> {
+        if self.frame > self.probe_until? {
+            self.probe_until = None;
+            return None;
+        }
+        let pasted = ctx.input_mut(|input| {
+            let is_paste = |event: &egui::Event| matches!(event, egui::Event::Paste(_));
+            let at = input.events.iter().position(is_paste)?;
+            match input.events.remove(at) {
+                egui::Event::Paste(text) => Some(text),
+                _ => None,
+            }
+        })?;
+        self.probe_until = None;
+        let text = pasted.trim();
+        info_hash_of_magnet(text).map(|_| text.to_owned())
+    }
+
+    fn included(&self, file: &FileEntry) -> bool {
+        file.wanted != self.flipped.contains(&file.index)
+    }
+
+    /// How many files stay ticked and their size.
+    fn kept(&self, inspected: &Inspected) -> (usize, u64) {
+        let kept = inspected.files.iter().filter(|file| self.included(file));
+        kept.fold((0, 0), |(count, bytes), file| {
+            (count + 1, bytes + file.size)
+        })
     }
 }
 
-fn draft_id(source: Option<&str>) -> Id {
-    Id::new(("seedfast-add-draft", source))
+/// The torrent the files on screen belong to: none before a source.
+fn source_key(add: &AddView) -> Option<&str> {
+    add.source.as_ref().map(|_| add.hash.as_str())
 }
 
-/// What the draft belongs to: nothing before a source, then the torrent.
-fn source_key(add: &AddView) -> Option<String> {
-    let source = add.source.as_ref()?;
-    Some(match &add.inspect {
-        Some(InspectState::Ready(inspected)) => inspected.hash.clone(),
-        _ => source.info_hash().unwrap_or_default(),
-    })
+/// What the link field says about the source.
+fn source_text(add: &AddView) -> Option<&str> {
+    match add.source.as_ref()? {
+        AddSource::Magnet(link) => Some(link),
+        AddSource::Bytes(_) => Some(&add.label),
+    }
 }
 
 #[must_use]
 pub fn show(ui: &mut Ui, vm: &ViewModel, add: &AddView) -> Vec<Action> {
     let ctx = ui.ctx().clone();
-    let key = source_key(add);
-    let id = draft_id(key.as_deref());
-    if key.is_some() {
-        ctx.data_mut(|data| data.remove_temp::<Draft>(draft_id(None)));
-    }
+    let id = Id::new("seedfast-add-draft");
+    let frame = ctx.cumulative_frame_nr();
     let mut draft = ctx
         .data_mut(|data| data.get_temp::<Draft>(id))
-        .unwrap_or_default();
+        .filter(|draft| draft.frame + 1 >= frame)
+        .unwrap_or_else(|| Draft::opened(&ctx, add, frame));
+    draft.frame = frame;
+    let key = source_key(add);
+    if draft.source.as_deref() != key {
+        draft.source = key.map(str::to_owned);
+        draft.flipped.clear();
+        if let Some(text) = source_text(add) {
+            text.clone_into(&mut draft.link);
+        }
+    }
     let mut actions = Vec::new();
-    let finished = if add.source.is_none() {
-        pick_source(&ctx, add, &mut draft, &mut actions)
-    } else {
-        review(&ctx, vm, add, &mut draft, &mut actions)
+    if let Some(magnet) = draft.clipboard_magnet(&ctx) {
+        draft.link.clone_from(&magnet);
+        emit(&mut actions, AddAction::Magnet(magnet));
+    }
+
+    let inspected = match &add.inspect {
+        Some(InspectState::Ready(inspected)) => Some(inspected.as_ref()),
+        _ => None,
+    };
+    let can_add = add.source.is_some() && inspected.is_none_or(|i| draft.kept(i).0 > 0);
+    let mut buttons = SheetButtons::new("Add");
+    buttons.primary_enabled = can_add;
+    let chosen = widgets::sheet(&ctx, SHEET_ID, TITLE, SHEET_WIDTH, &buttons, |ui| {
+        source_row(ui, add, &mut draft, &mut actions);
+        if let (None, Some(InspectState::Failed(reason))) = (&add.source, &add.inspect) {
+            widgets::inline_error(ui, reason);
+        }
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = space::XL;
+            let options_width = OPTIONS_WIDTH.min(ui.available_width() * 0.45);
+            column(ui, options_width, |ui| {
+                options(ui, vm, add, inspected, &mut draft, &mut actions);
+            });
+            let rest = ui.available_width();
+            column(ui, rest, |ui| contents(ui, add, inspected, &mut draft));
+        });
+    });
+    let finished = match chosen {
+        Some(SheetAction::Cancel) => {
+            emit(&mut actions, AddAction::Cancel);
+            true
+        }
+        Some(SheetAction::Primary) if can_add => {
+            let only_files = inspected.map(|inspected| {
+                let kept = inspected.files.iter().filter(|file| draft.included(file));
+                kept.map(|file| file.index).collect()
+            });
+            emit(
+                &mut actions,
+                AddAction::Confirm {
+                    only_files,
+                    stopped: !draft.start,
+                },
+            );
+            true
+        }
+        _ => false,
     };
     ctx.data_mut(|data| {
         if finished {
-            data.remove_temp::<Draft>(id);
-            data.remove_temp::<Draft>(draft_id(None));
+            data.remove::<Draft>(id);
         } else {
             data.insert_temp(id, draft);
         }
@@ -87,147 +193,96 @@ fn emit(actions: &mut Vec<Action>, action: AddAction) {
     actions.push(Action::Add(action));
 }
 
-/// The first step. True when the sheet is done.
-fn pick_source(ctx: &Context, add: &AddView, draft: &mut Draft, actions: &mut Vec<Action>) -> bool {
-    let mut buttons = SheetButtons::new("Add Magnet");
-    buttons.primary_enabled = !draft.magnet.trim().is_empty();
-    let mut committed = false;
-    let mut pick_file = false;
-    let chosen = widgets::sheet(ctx, SHEET_ID, TITLE, &buttons, |ui| {
-        let palette = theme::palette(ui.ctx());
-        let field =
-            widgets::text_field(ui, "Magnet link", &mut draft.magnet, "magnet:?xt=urn:btih:");
-        if !draft.focused {
-            field.request_focus();
-            draft.focused = true;
-        }
-        committed = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-        if let Some(InspectState::Failed(reason)) = &add.inspect {
-            widgets::inline_error(ui, reason);
-        }
-        ui.horizontal(|ui| {
-            pick_file = widgets::secondary_button(ui, "Choose File\u{2026}").clicked();
-            ui.label(
-                RichText::new("or drop a .torrent file on the window")
-                    .font(theme::callout())
-                    .color(palette.secondary),
-            );
-        });
+fn column(ui: &mut Ui, width: f32, content: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.x = space::S;
+        content(ui);
     });
-    if pick_file {
-        emit(actions, AddAction::PickFile);
-    }
-    let committed = committed || chosen == Some(SheetAction::Primary);
-    if committed && !draft.magnet.trim().is_empty() {
-        emit(actions, AddAction::Magnet(draft.magnet.trim().to_owned()));
-    }
-    if chosen == Some(SheetAction::Cancel) {
-        emit(actions, AddAction::Cancel);
-        return true;
-    }
-    false
-}
-
-/// The second step. True when the sheet is done.
-fn review(
-    ctx: &Context,
-    vm: &ViewModel,
-    add: &AddView,
-    draft: &mut Draft,
-    actions: &mut Vec<Action>,
-) -> bool {
-    let inspected = match &add.inspect {
-        Some(InspectState::Ready(inspected)) => Some(inspected.as_ref()),
-        _ => None,
-    };
-    let mut buttons = SheetButtons::new("Add");
-    buttons.primary_enabled = inspected.is_none_or(|i| kept(i, draft) > 0);
-    let name = match inspected {
-        Some(inspected) => inspected.name.as_str(),
-        None if !add.label.is_empty() => add.label.as_str(),
-        None => "Magnet link",
-    };
-    let chosen = widgets::sheet_with_header(
-        ctx,
-        SHEET_ID,
-        TITLE,
-        &buttons,
-        |ui| {
-            let palette = theme::palette(ui.ctx());
-            ui.add(
-                egui::Label::new(
-                    RichText::new(name)
-                        .font(theme::headline())
-                        .color(palette.secondary),
-                )
-                .truncate(),
-            );
-        },
-        |ui| {
-            category_row(ui, vm, add, actions);
-            save_path_row(ui, add, actions);
-            files_section(ui, add, draft);
-            widgets::switch(ui, &mut draft.start, "Start right away");
-        },
-    );
-    match chosen {
-        Some(SheetAction::Cancel) => {
-            emit(actions, AddAction::Cancel);
-            true
-        }
-        Some(SheetAction::Primary) if inspected.is_none_or(|i| kept(i, draft) > 0) => {
-            emit(
-                actions,
-                AddAction::Confirm {
-                    only_files: only_files(inspected, draft),
-                    stopped: !draft.start,
-                },
-            );
-            true
-        }
-        _ => false,
-    }
-}
-
-fn included(file: &FileEntry, draft: &Draft) -> bool {
-    file.wanted != draft.flipped.contains(&file.index)
-}
-
-fn flip_where(inspected: &Inspected, flip: impl Fn(&FileEntry) -> bool) -> BTreeSet<usize> {
-    inspected
-        .files
-        .iter()
-        .filter(|file| flip(file))
-        .map(|file| file.index)
-        .collect()
-}
-
-fn kept(inspected: &Inspected, draft: &Draft) -> usize {
-    inspected
-        .files
-        .iter()
-        .filter(|file| included(file, draft))
-        .count()
-}
-
-/// The files left ticked; `None` while the files are not known yet.
-fn only_files(inspected: Option<&Inspected>, draft: &Draft) -> Option<Vec<usize>> {
-    let keep = inspected?
-        .files
-        .iter()
-        .filter(|file| included(file, draft))
-        .map(|file| file.index)
-        .collect();
-    Some(keep)
 }
 
 fn heading(ui: &mut Ui, text: &str) {
     let palette = theme::palette(ui.ctx());
-    ui.label(
-        RichText::new(text)
-            .font(theme::headline())
-            .color(palette.text),
+    ui.add(
+        Label::new(
+            RichText::new(text)
+                .font(theme::headline())
+                .color(palette.text),
+        )
+        .truncate(),
     );
+}
+
+fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = space::XS;
+        heading(ui, title);
+        content(ui);
+    });
+}
+
+/// One line of small text that takes its room whether or not it has
+/// something to say, so that nothing below it moves.
+fn caption_row(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), CAPTION_HEIGHT),
+        Layout::left_to_right(Align::Center),
+        content,
+    );
+}
+
+fn caption(ui: &mut Ui, text: &str, color: egui::Color32) {
+    ui.label(RichText::new(text).font(theme::callout()).color(color));
+}
+
+/// The link field takes a magnet as soon as its text is one. Enter sends
+/// anything else, to be told why it is refused, and never adds the torrent.
+fn source_row(ui: &mut Ui, add: &AddView, draft: &mut Draft, actions: &mut Vec<Action>) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), size::CONTROL_HEIGHT),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            if widgets::secondary_button(ui, "Choose File\u{2026}").clicked() {
+                emit(actions, AddAction::PickFile);
+            }
+            let field =
+                widgets::filling_field(ui, "Magnet link", &mut draft.link, "magnet:?xt=urn:btih:");
+            if std::mem::take(&mut draft.focus_link) {
+                field.request_focus();
+            }
+            let entered = field.lost_focus()
+                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+            let text = draft.link.trim();
+            let another = field.changed()
+                && info_hash_of_magnet(text).is_some_and(|hash| draft.source != Some(hash));
+            let refused = entered && add.source.is_none() && !text.is_empty();
+            if another || refused {
+                emit(actions, AddAction::Magnet(text.to_owned()));
+            } else if field.lost_focus()
+                && let Some(text) = source_text(add)
+            {
+                text.clone_into(&mut draft.link);
+            }
+        },
+    );
+}
+
+fn options(
+    ui: &mut Ui,
+    vm: &ViewModel,
+    add: &AddView,
+    inspected: Option<&Inspected>,
+    draft: &mut Draft,
+    actions: &mut Vec<Action>,
+) {
+    section(ui, "Category", |ui| category_combo(ui, vm, add, actions));
+    section(ui, "Save to", |ui| {
+        save_to(ui, vm, add, actions);
+        let needed = inspected.map(|inspected| draft.kept(inspected).1);
+        room(ui, add.free, needed);
+    });
+    section(ui, "Tags", |ui| tags(ui, vm, add, actions));
+    widgets::switch(ui, &mut draft.start, "Start right away");
 }
 
 fn flatten<'a>(nodes: &'a [CategoryNode], paths: &mut Vec<&'a str>) {
@@ -237,8 +292,7 @@ fn flatten<'a>(nodes: &'a [CategoryNode], paths: &mut Vec<&'a str>) {
     }
 }
 
-fn category_row(ui: &mut Ui, vm: &ViewModel, add: &AddView, actions: &mut Vec<Action>) {
-    heading(ui, "Category");
+fn category_combo(ui: &mut Ui, vm: &ViewModel, add: &AddView, actions: &mut Vec<Action>) {
     let mut paths = vec![""];
     if let Some(snapshot) = &vm.snapshot {
         flatten(&snapshot.categories, &mut paths);
@@ -271,160 +325,187 @@ fn category_row(ui: &mut Ui, vm: &ViewModel, add: &AddView, actions: &mut Vec<Ac
     });
 }
 
-fn save_path_row(ui: &mut Ui, add: &AddView, actions: &mut Vec<Action>) {
+fn save_to(ui: &mut Ui, vm: &ViewModel, add: &AddView, actions: &mut Vec<Action>) {
     let palette = theme::palette(ui.ctx());
-    heading(ui, "Save to");
-    ui.horizontal(|ui| {
-        let reserved = PATH_BUTTONS
-            + if add.save_path.is_some() {
-                PATH_RESET
-            } else {
-                0.0
+    let folder = add.folder(vm.snapshot.as_deref());
+    let folder = folder.map(|folder| format::folder(folder, &vm.home));
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), size::CONTROL_HEIGHT),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            if add.save_path.is_some()
+                && widgets::icon_button(ui, Icon::RotateCcw, "Use category folder").clicked()
+            {
+                emit(actions, AddAction::ClearSavePath);
+            }
+            if widgets::secondary_button(ui, "Choose\u{2026}").clicked() {
+                emit(actions, AddAction::PickSavePath);
+            }
+            let Some(folder) = folder else {
+                return;
             };
-        let (text, color) = match &add.save_path {
-            Some(path) => (path.display().to_string(), palette.text),
-            None => ("Category folder".to_owned(), palette.secondary),
-        };
-        ui.allocate_ui_with_layout(
-            egui::vec2(
-                (ui.available_width() - reserved).max(0.0),
-                size::CONTROL_HEIGHT,
-            ),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(text).font(theme::body()).color(color))
-                        .truncate(),
-                );
-            },
-        );
-        if widgets::secondary_button(ui, "Choose\u{2026}").clicked() {
-            emit(actions, AddAction::PickSavePath);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let text = RichText::new(&folder)
+                    .font(theme::body())
+                    .color(palette.text);
+                ui.add(Label::new(text).truncate()).on_hover_text(&folder);
+            });
+        },
+    );
+}
+
+/// The room on the folder's disk and what the ticked files take of it.
+fn room(ui: &mut Ui, free: Option<u64>, needed: Option<u64>) {
+    let palette = theme::palette(ui.ctx());
+    caption_row(ui, |ui| {
+        if let Some(free) = free {
+            caption(ui, &format::free(free), palette.secondary);
         }
-        if add.save_path.is_some()
-            && widgets::icon_button(ui, Icon::RotateCcw, "Use category folder").clicked()
-        {
-            emit(actions, AddAction::ClearSavePath);
+        if let Some(needed) = needed {
+            let fits = free.is_none_or(|free| needed <= free);
+            let color = if fits {
+                palette.secondary
+            } else {
+                palette.warning
+            };
+            caption(ui, &format!("{} needed", format::bytes(needed)), color);
         }
     });
 }
 
-fn files_section(ui: &mut Ui, add: &AddView, draft: &mut Draft) {
-    let palette = theme::palette(ui.ctx());
-    match &add.inspect {
-        Some(InspectState::Ready(inspected)) => files(ui, &palette, inspected, draft),
-        Some(InspectState::Failed(reason)) => {
-            heading(ui, "Files");
-            widgets::inline_error(ui, reason);
-        }
-        Some(InspectState::Fetching) | None => {
-            heading(ui, "Files");
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0).color(palette.dim));
-                ui.label(
-                    RichText::new("Fetching files\u{2026}")
-                        .font(theme::body())
-                        .color(palette.secondary),
-                );
-            });
-            ui.label(
-                RichText::new("You can add it now: every file downloads.")
-                    .font(theme::callout())
-                    .color(palette.secondary),
-            );
-        }
+fn tags(ui: &mut Ui, vm: &ViewModel, add: &AddView, actions: &mut Vec<Action>) {
+    let known = vm.snapshot.as_deref().map(|all| all.tags.as_slice());
+    let change = ui
+        .horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(space::XS);
+            tag_editor::show(ui, "add-tags", &add.tags, known.unwrap_or_default())
+        })
+        .inner;
+    match change {
+        Some(TagChange::Add(tag)) => emit(actions, AddAction::AddTag(tag)),
+        Some(TagChange::Remove(tag)) => emit(actions, AddAction::RemoveTag(tag)),
+        None => {}
     }
 }
 
-fn files(ui: &mut Ui, palette: &Palette, inspected: &Inspected, draft: &mut Draft) {
-    ui.horizontal(|ui| {
-        heading(ui, "Files");
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::secondary_button(ui, "Select None").clicked() {
-                draft.flipped = flip_where(inspected, |file| file.wanted);
-            }
-            if widgets::secondary_button(ui, "Select All").clicked() {
-                draft.flipped = flip_where(inspected, |file| !file.wanted);
+fn contents(ui: &mut Ui, add: &AddView, inspected: Option<&Inspected>, draft: &mut Draft) {
+    let palette = theme::palette(ui.ctx());
+    let name = match (inspected, &add.source) {
+        (Some(inspected), _) => inspected.name.as_str(),
+        (None, Some(_)) if !add.label.is_empty() => add.label.as_str(),
+        (None, Some(_)) => "Magnet link",
+        (None, None) => "Files",
+    };
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = space::XS;
+        heading(ui, name);
+        caption_row(ui, |ui| {
+            let Some(inspected) = inspected else {
+                return;
+            };
+            let (count, bytes) = draft.kept(inspected);
+            if count == 0 {
+                caption(ui, "Keep at least one file.", palette.warning);
+            } else {
+                let total = inspected.files.len();
+                let size = format::bytes(bytes);
+                let summary = format!("{count} of {total} files, {size}");
+                caption(ui, &summary, palette.secondary);
             }
         });
     });
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical()
-            .id_salt("add-files")
-            .max_height(FILES_HEIGHT)
-            .auto_shrink([false, true])
-            .show_rows(ui, FILE_ROW, inspected.files.len(), |ui, range| {
-                for file in &inspected.files[range] {
-                    file_row(ui, palette, file, draft);
-                }
+    files_box(ui, &palette, |ui| match (&add.source, &add.inspect) {
+        (None, _) => notice(
+            ui,
+            false,
+            "Paste a magnet link or choose a .torrent file.",
+            None,
+        ),
+        (Some(_), Some(InspectState::Ready(inspected))) => files(ui, inspected, draft),
+        (Some(_), Some(InspectState::Failed(reason))) => {
+            ui.add_space(space::M);
+            ui.horizontal(|ui| {
+                ui.add_space(space::M);
+                widgets::inline_error(ui, reason);
             });
+        }
+        (Some(_), Some(InspectState::Fetching) | None) => notice(
+            ui,
+            true,
+            "Fetching the file list\u{2026}",
+            Some("You can add it now: every file downloads."),
+        ),
     });
-    let chosen = inspected.files.iter().filter(|file| included(file, draft));
-    let (count, bytes) = chosen.fold((0_usize, 0_u64), |(count, bytes), file| {
-        (count + 1, bytes + file.size)
-    });
-    let summary = if count == 0 {
-        "Keep at least one file.".to_owned()
-    } else {
-        format!(
-            "{count} of {} files, {} selected",
-            inspected.files.len(),
-            format::bytes(bytes)
-        )
-    };
-    ui.label(
-        RichText::new(summary)
-            .font(theme::callout())
-            .color(palette.secondary),
-    );
 }
 
-fn file_row(ui: &mut Ui, palette: &Palette, file: &FileEntry, draft: &mut Draft) {
-    let path = file.path.display().to_string();
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), FILE_ROW),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            let mut checked = included(file, draft);
-            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, palette.dim);
-            let response = ui.checkbox(&mut checked, "");
-            response.widget_info(|| {
-                WidgetInfo::selected(
-                    WidgetType::Checkbox,
-                    true,
-                    checked,
-                    format!("Include {path}"),
-                )
-            });
-            if response.changed() && !draft.flipped.remove(&file.index) {
-                draft.flipped.insert(file.index);
-            }
-            let name_width = (ui.available_width() - SIZE_WIDTH - space::S).max(0.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(name_width, FILE_ROW),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&path).font(theme::body()).color(palette.text),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(&path);
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::vec2(SIZE_WIDTH, FILE_ROW),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    ui.label(
-                        RichText::new(format::bytes(file.size))
-                            .font(theme::callout())
-                            .color(palette.secondary),
-                    );
-                },
-            );
-        },
+/// A box of fixed height: the sheet keeps its size when the files arrive.
+fn files_box(ui: &mut Ui, palette: &Palette, content: impl FnOnce(&mut Ui)) {
+    let size = Vec2::new(ui.available_width(), FILES_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect(
+        rect,
+        radius::CARD,
+        palette.panel,
+        Stroke::new(1.0, palette.outline),
+        StrokeKind::Inside,
     );
+    let inner = rect.shrink2(Vec2::new(1.0, space::XS));
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.set_clip_rect(inner.intersect(ui.clip_rect()));
+    content(&mut child);
+}
+
+/// Words in the middle of the files box, while it has no files to show.
+fn notice(ui: &mut Ui, spinner: bool, title: &str, detail: Option<&str>) {
+    let palette = theme::palette(ui.ctx());
+    let mut height = CAPTION_HEIGHT;
+    if spinner {
+        height += SPINNER + space::S;
+    }
+    if detail.is_some() {
+        height += CAPTION_HEIGHT + space::XS;
+    }
+    ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
+    ui.vertical_centered(|ui| {
+        if spinner {
+            ui.add(egui::Spinner::new().size(SPINNER).color(palette.dim));
+            ui.add_space(space::S - ui.spacing().item_spacing.y);
+        }
+        ui.spacing_mut().item_spacing.y = space::XS;
+        ui.label(
+            RichText::new(title)
+                .font(theme::body())
+                .color(palette.secondary),
+        );
+        if let Some(detail) = detail {
+            caption(ui, detail, palette.dim);
+        }
+    });
+}
+
+fn files(ui: &mut Ui, inspected: &Inspected, draft: &mut Draft) {
+    let options = file_tree::Options {
+        verb: "Download",
+        progress: false,
+        wanted: &|file: &FileEntry| draft.included(file),
+        keep_one: false,
+        row_height: FILE_ROW,
+    };
+    let change = file_tree::show(
+        ui,
+        "add-files",
+        &inspected.hash,
+        &inspected.name,
+        &inspected.files,
+        &options,
+    );
+    for index in change.map(|change| change.indices).unwrap_or_default() {
+        if !draft.flipped.remove(&index) {
+            draft.flipped.insert(index);
+        }
+    }
 }

@@ -1,7 +1,7 @@
 //! A torrent's tags as chips: an x takes one off, and a + offers the tags
 //! already in use and a field for a new one.
 
-use egui::{Direction, Id, Key, Ui};
+use egui::{Direction, Id, Key, Modifiers, Ui};
 
 use super::menu::{self, Tone};
 use super::widgets::{icon_button, inline_field, removable_chip};
@@ -32,13 +32,15 @@ pub fn show(ui: &mut Ui, salt: &str, tags: &[String], known: &[String]) -> Optio
     }
 }
 
-/// The field for a tag not in use yet; the tag, once Enter confirms it.
+/// The field for a tag not in use yet; the tag, once Enter confirms it. It
+/// takes the Enter, which would otherwise reach the sheet's default button.
 pub fn new_tag(ui: &mut Ui, id: Id) -> Option<String> {
     let mut entry = ui
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
     let field = inline_field(ui, "New tag", &mut entry, "New tag…", NEW_TAG_WIDTH);
-    let submitted = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+    let submitted =
+        field.lost_focus() && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
     let tag = entry.trim().to_owned();
     if submitted && !tag.is_empty() {
         ui.data_mut(|data| data.remove::<String>(id));

@@ -2,6 +2,7 @@
 //! screens show, and applies the actions they emit.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use jiff::Timestamp;
 use seedfast_core::alerts::Alert;
 use seedfast_core::config::Config;
 use seedfast_core::engine::{AddRequest, AddSource};
-use seedfast_core::import::Source;
+use seedfast_core::import::{ImportReport, Source};
 use seedfast_core::magnet::{display_name_of_magnet, info_hash_of_magnet};
 use seedfast_core::model::{CategoryNode, Filter};
 use seedfast_core::paths::Paths;
@@ -91,6 +92,8 @@ pub struct App {
     toast: Option<Toast>,
     inbox: Inbox,
     gui: GuiState,
+    /// The user's home folder, which paths show as `~`.
+    home: PathBuf,
     gui_dirty_since: Option<Instant>,
     geometry: Geometry,
     themes: Themes,
@@ -158,6 +161,7 @@ impl App {
             order: gui.order.as_slice().into(),
             toast: None,
             gui,
+            home: paths.home.clone(),
             gui_dirty_since: None,
             themes: Themes::load(&paths.themes_dir()),
             system_dark: None,
@@ -214,6 +218,7 @@ impl App {
             engine_failed: self.engine_failed.clone(),
             error: self.error.clone(),
             config: self.config.clone(),
+            home: self.home.clone(),
             sidebar_width: self.gui.sidebar_width,
             filter: self.filter.clone(),
             search: self.search.clone(),
@@ -285,7 +290,11 @@ impl App {
             Event::Snapshot(snapshot) => {
                 self.selection
                     .retain(|hash| snapshot.torrents.iter().any(|t| &t.hash == hash));
+                let first = self.snapshot.is_none();
                 self.snapshot = Some(snapshot);
+                if first {
+                    self.ask_free_space();
+                }
             }
             Event::Detail(data) => {
                 if let Some(detail) = &mut self.detail
@@ -307,13 +316,20 @@ impl App {
                     self.folder_picked(purpose, path);
                 }
             }
+            Event::FreeSpace { path, free } => {
+                let snapshot = self.snapshot.as_deref();
+                if let Some(add) = &mut self.add
+                    && add.folder(snapshot) == Some(path.as_path())
+                {
+                    add.free = free;
+                }
+            }
             Event::TorrentLoaded { name, bytes } => {
-                let add = self
-                    .add
-                    .get_or_insert_with(|| AddView::new(self.gui.last_category.clone()));
-                add.label = name;
+                if self.add.is_none() {
+                    self.open_add();
+                }
                 self.wants_show = true;
-                self.take_source(AddSource::Bytes(bytes));
+                self.take_source(AddSource::Bytes(bytes), name);
             }
             Event::Added(hash) => {
                 let name = self.name_of(&hash);
@@ -321,36 +337,7 @@ impl App {
             }
             Event::Exists(hash) => self.select_existing(&hash),
             Event::ApiPassword(saved) => self.api_password_saved = saved,
-            Event::Imported(result) => {
-                let view = match result {
-                    Ok(report) => {
-                        self.log(
-                            LogLevel::Info,
-                            format!(
-                                "Imported {} torrents ({} already here, {} failed)",
-                                report.added.len(),
-                                report.skipped_known.len(),
-                                report.failed.len()
-                            ),
-                        );
-                        if !report.failed.is_empty() {
-                            let left_out =
-                                format::counted(report.failed.len(), "torrent", "torrents");
-                            self.error = Some(format!(
-                                "{left_out} could not be imported. Settings > Import lists them."
-                            ));
-                        }
-                        ImportView::Done(report)
-                    }
-                    Err(reason) => {
-                        let line = format!("Import failed: {reason}");
-                        self.log(LogLevel::Error, line.clone());
-                        self.error = Some(line);
-                        ImportView::Failed(reason)
-                    }
-                };
-                self.import = Some(view);
-            }
+            Event::Imported(result) => self.imported(result),
             Event::ImportSource(source) => self.import_source = source.map(Arc::new),
             Event::Alert(alert) => {
                 let (level, text) = alert_line(&alert);
@@ -369,6 +356,36 @@ impl App {
             Event::Themes(themes) => self.themes = themes,
             Event::Terminate => self.actions.push(Action::Quit),
         }
+    }
+
+    fn imported(&mut self, result: Result<Arc<ImportReport>, String>) {
+        let view = match result {
+            Ok(report) => {
+                self.log(
+                    LogLevel::Info,
+                    format!(
+                        "Imported {} torrents ({} already here, {} failed)",
+                        report.added.len(),
+                        report.skipped_known.len(),
+                        report.failed.len()
+                    ),
+                );
+                if !report.failed.is_empty() {
+                    let left_out = format::counted(report.failed.len(), "torrent", "torrents");
+                    self.error = Some(format!(
+                        "{left_out} could not be imported. Settings > Import lists them."
+                    ));
+                }
+                ImportView::Done(report)
+            }
+            Err(reason) => {
+                let line = format!("Import failed: {reason}");
+                self.log(LogLevel::Error, line.clone());
+                self.error = Some(line);
+                ImportView::Failed(reason)
+            }
+        };
+        self.import = Some(view);
     }
 
     fn drain_inbox(&mut self) {
@@ -536,10 +553,9 @@ impl App {
                 self.gui.columns = columns;
                 self.mark_gui_dirty();
             }
-            Action::OpenAdd => {
-                self.add = Some(AddView::new(self.gui.last_category.clone()));
-            }
+            Action::OpenAdd => self.open_add(),
             Action::Add(action) => self.apply_add(action),
+            Action::AddMagnet(magnet) => self.add_target(magnet),
             Action::AskDelete(hashes) => self.deleting = Some(hashes),
             Action::CancelDelete => self.deleting = None,
             Action::ConfirmDelete { with_files } => self.confirm_delete(with_files),
@@ -737,6 +753,21 @@ impl App {
         self.backend.send(Command::Detail(None));
     }
 
+    fn open_add(&mut self) {
+        self.add = Some(AddView::new(self.gui.last_category.clone()));
+        self.ask_free_space();
+    }
+
+    /// Asks for the room in the folder the add sheet's torrent goes to; the
+    /// answer comes as `Event::FreeSpace`.
+    fn ask_free_space(&mut self) {
+        let snapshot = self.snapshot.as_deref();
+        let folder = self.add.as_ref().and_then(|add| add.folder(snapshot));
+        if let Some(folder) = folder.map(Path::to_owned) {
+            self.backend.send(Command::FreeSpace(folder));
+        }
+    }
+
     fn apply_add(&mut self, action: AddAction) {
         match action {
             AddAction::Cancel => {
@@ -745,16 +776,15 @@ impl App {
             }
             AddAction::Magnet(text) => {
                 let text = text.trim().to_owned();
-                if let Some(add) = &mut self.add {
-                    add.label = display_name_of_magnet(&text).unwrap_or_default();
-                }
-                self.take_source(AddSource::Magnet(text));
+                let label = display_name_of_magnet(&text).unwrap_or_default();
+                self.take_source(AddSource::Magnet(text), label);
             }
             AddAction::PickFile => self.backend.send(Command::PickTorrentFile),
             AddAction::SetCategory(category) => {
                 if let Some(add) = &mut self.add {
                     add.category = category;
                 }
+                self.ask_free_space();
             }
             AddAction::PickSavePath => self
                 .backend
@@ -762,6 +792,19 @@ impl App {
             AddAction::ClearSavePath => {
                 if let Some(add) = &mut self.add {
                     add.save_path = None;
+                }
+                self.ask_free_space();
+            }
+            AddAction::AddTag(tag) => {
+                if let Some(add) = &mut self.add
+                    && !add.tags.contains(&tag)
+                {
+                    add.tags.push(tag);
+                }
+            }
+            AddAction::RemoveTag(tag) => {
+                if let Some(add) = &mut self.add {
+                    add.tags.retain(|own| *own != tag);
                 }
             }
             AddAction::Confirm {
@@ -771,9 +814,10 @@ impl App {
         }
     }
 
-    /// A magnet or `.torrent` the sheet now holds. One already in the list
-    /// selects that row and closes the sheet: nothing is added or removed.
-    fn take_source(&mut self, source: AddSource) {
+    /// A magnet or `.torrent` the sheet now holds, in place of the one it
+    /// held. One already in the list selects that row and closes the sheet:
+    /// nothing is added or removed.
+    fn take_source(&mut self, source: AddSource, label: String) {
         let check = check_source(&source, self.snapshot.as_deref());
         let Some(add) = &mut self.add else {
             return;
@@ -781,17 +825,22 @@ impl App {
         match check {
             SourceCheck::Invalid => {
                 add.source = None;
+                add.hash.clear();
+                add.label.clear();
                 add.inspect = Some(InspectState::Failed(
                     "This is not a magnet link or a torrent file.".to_owned(),
                 ));
+                self.backend.send(Command::CancelInspect);
             }
             SourceCheck::Known(hash) => {
                 self.backend.send(Command::CancelInspect);
                 self.add = None;
                 self.select_existing(&hash);
             }
-            SourceCheck::New => {
+            SourceCheck::New(hash) => {
                 add.source = Some(source.clone());
+                add.hash = hash;
+                add.label = label;
                 add.inspect = Some(InspectState::Fetching);
                 self.backend.send(Command::Inspect(source));
             }
@@ -819,6 +868,7 @@ impl App {
         }
         self.backend.send(Command::Add(AddRequest {
             category: add.category,
+            tags: add.tags.into_iter().collect(),
             save_path: add.save_path,
             only_files,
             stopped,
@@ -829,7 +879,9 @@ impl App {
     /// A magnet or a path to a `.torrent` from another process or a drop.
     fn add_target(&mut self, target: String) {
         if target.starts_with("magnet:") {
-            self.add = Some(AddView::new(self.gui.last_category.clone()));
+            if self.add.is_none() {
+                self.open_add();
+            }
             self.apply_add(AddAction::Magnet(target));
         } else {
             let path = target.strip_prefix("file://").unwrap_or(&target);
@@ -845,12 +897,13 @@ impl App {
         self.error = Some(format!("{name} is already in the list."));
     }
 
-    fn folder_picked(&mut self, purpose: FolderPurpose, path: std::path::PathBuf) {
+    fn folder_picked(&mut self, purpose: FolderPurpose, path: PathBuf) {
         match purpose {
             FolderPurpose::AddSavePath => {
                 if let Some(add) = &mut self.add {
                     add.save_path = Some(path);
                 }
+                self.ask_free_space();
             }
             FolderPurpose::Move(hashes) => {
                 self.backend
@@ -927,7 +980,8 @@ pub enum SourceCheck {
     Invalid,
     /// Already in the list: select it, add nothing.
     Known(String),
-    New,
+    /// Not in the list yet, with its info-hash.
+    New(String),
 }
 
 #[must_use]
@@ -942,7 +996,7 @@ pub fn check_source(source: &AddSource, snapshot: Option<&Snapshot>) -> SourceCh
     if snapshot.is_some_and(|s| s.torrents.iter().any(|t| t.hash == hash)) {
         SourceCheck::Known(hash)
     } else {
-        SourceCheck::New
+        SourceCheck::New(hash)
     }
 }
 
@@ -1042,7 +1096,10 @@ mod tests {
         let magnet = AddSource::Magnet(format!("magnet:?xt=urn:btih:{HASH}"));
         let other = snapshot_with("ffffffffffffffffffffffffffffffffffffffff");
 
-        assert_eq!(check_source(&magnet, Some(&other)), SourceCheck::New);
+        assert_eq!(
+            check_source(&magnet, Some(&other)),
+            SourceCheck::New(HASH.to_owned())
+        );
         assert_eq!(
             check_source(&AddSource::Magnet("hello".into()), None),
             SourceCheck::Invalid

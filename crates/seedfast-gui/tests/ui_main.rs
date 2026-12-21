@@ -419,6 +419,53 @@ fn the_add_button_asks_to_add_a_torrent() {
     assert_eq!(harness.state().actions, [Action::OpenAdd]);
 }
 
+const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+
+fn paste(harness: &mut Harness<'static, Frame>, text: &str) {
+    harness.event(egui::Event::Paste(text.to_owned()));
+    harness.run();
+}
+
+#[test]
+fn a_magnet_pasted_over_the_list_asks_to_add_it() {
+    let mut harness = window(three_rows());
+
+    paste(&mut harness, &format!("{MAGNET}\n"));
+
+    assert_eq!(harness.state().actions, [Action::AddMagnet(MAGNET.into())]);
+}
+
+#[test]
+fn pasted_text_that_is_no_magnet_is_left_alone() {
+    let mut harness = window(three_rows());
+
+    paste(&mut harness, "groceries: milk, eggs");
+
+    assert_eq!(harness.state().actions, []);
+}
+
+#[test]
+fn a_magnet_pasted_in_the_search_field_stays_there() {
+    let mut harness = window(three_rows());
+    harness.get_by_label("Search").click();
+    harness.run();
+
+    paste(&mut harness, MAGNET);
+
+    assert_eq!(harness.state().actions, [Action::Search(MAGNET.into())]);
+}
+
+#[test]
+fn a_magnet_pasted_under_a_dialog_is_left_alone() {
+    let mut vm = three_rows();
+    vm.deleting = Some(hashes(&["bb"]));
+    let mut harness = window(vm);
+
+    paste(&mut harness, MAGNET);
+
+    assert_eq!(harness.state().actions, []);
+}
+
 #[test]
 fn typing_in_the_search_field_emits_the_text() {
     let mut harness = toolbar(three_rows());

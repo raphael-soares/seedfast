@@ -376,7 +376,6 @@ pub mod size {
     pub const SIDEBAR_MAX: f32 = 320.0;
     pub const WINDOW_DEFAULT: [f32; 2] = [960.0, 640.0];
     pub const WINDOW_MIN: [f32; 2] = [760.0, 520.0];
-    pub const SHEET_WIDTH: f32 = 560.0;
     pub const DIALOG_MAX: [f32; 2] = [880.0, 620.0];
     pub const DIALOG_SIDEBAR: f32 = 200.0;
     /// A sheet is at most this fraction of the window tall.

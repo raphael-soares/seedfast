@@ -1,5 +1,7 @@
 //! Numbers as the window shows them.
 
+use std::path::Path;
+
 use seedfast_core::import::Source;
 
 const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -39,6 +41,17 @@ pub fn free(count: u64) -> String {
         format!("{:.0} {unit_name} free", value.floor())
     } else {
         format!("{:.1} {unit_name} free", (value * 10.0).floor() / 10.0)
+    }
+}
+
+/// A folder with the home folder written as `~`: `~/Downloads/Shows`.
+#[must_use]
+pub fn folder(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(_) if home.as_os_str().is_empty() => path.display().to_string(),
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
     }
 }
 
@@ -124,6 +137,22 @@ mod tests {
         assert_eq!(free(18_460_000_000), "18.4 GB free");
         assert_eq!(free(1_990_000_000_000), "1.9 TB free");
         assert_eq!(free(512), "512 B free");
+    }
+
+    #[test]
+    fn a_folder_under_home_starts_with_a_tilde() {
+        let home = Path::new("/home/ada");
+
+        assert_eq!(
+            folder(Path::new("/home/ada/Videos/Shows"), home),
+            "~/Videos/Shows"
+        );
+        assert_eq!(folder(home, home), "~");
+        assert_eq!(
+            folder(Path::new("/home/adam/Videos"), home),
+            "/home/adam/Videos"
+        );
+        assert_eq!(folder(Path::new("/mnt/media"), Path::new("")), "/mnt/media");
     }
 
     #[test]
