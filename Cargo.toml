@@ -21,6 +21,7 @@ futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 hex = "0.4"
+librqbit-core = { version = "9.1", default-features = false }
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 jiff = { version = "0.2", features = ["serde"] }
 log = "0.4"

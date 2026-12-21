@@ -7,6 +7,7 @@ mod adding;
 mod categories;
 mod relocate;
 pub mod state;
+mod storage;
 pub mod ticker;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -21,6 +22,7 @@ use jiff::Timestamp;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::{DhtPersistenceConfig, Id20};
 use librqbit::limits::LimitsConfig;
+use librqbit::storage::StorageFactoryExt as _;
 use librqbit::{
     DhtSessionConfig, ListenerMode, ListenerOptions, ManagedTorrent, Session, SessionOptions,
     SessionPersistenceConfig,
@@ -250,6 +252,7 @@ impl Engine {
                 ..DhtSessionConfig::default()
             }),
             fastresume: true,
+            default_storage_factory: Some(storage::Factory::default().boxed()),
             persistence: Some(SessionPersistenceConfig::Json {
                 folder: Some(engine_dir),
             }),
