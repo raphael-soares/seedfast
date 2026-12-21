@@ -22,7 +22,7 @@ use egui::Ui;
 use jiff::Timestamp;
 use seedfast_core::config::Config;
 use seedfast_core::engine::{AddSource, Inspected};
-use seedfast_core::import::ImportReport;
+use seedfast_core::import::{ImportReport, Source};
 use seedfast_core::model::{Filter, Torrent};
 
 use crate::backend::Op;
@@ -141,6 +141,10 @@ pub enum SettingsPane {
     Import,
 }
 
+/// Shown wherever an import is offered while qBittorrent's lockfile exists.
+pub const QBITTORRENT_OPEN: &str =
+    "qBittorrent looks open. Quit it first, or both will download the same files.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImportView {
     Running,
@@ -152,8 +156,6 @@ pub enum ImportView {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SettingsView {
     pub pane: SettingsPane,
-    /// The last import of this window.
-    pub import: Option<ImportView>,
     /// The keyring holds a password for the API.
     pub api_password_saved: bool,
 }
@@ -204,6 +206,10 @@ pub struct ViewModel {
     pub log: Option<Arc<[LogLine]>>,
     /// What the last reversible change did, while it can be undone.
     pub toast: Option<String>,
+    /// The qBittorrent found on this machine; asked once the engine runs.
+    pub import_source: Option<Arc<Source>>,
+    /// The import that runs, or how the last one ended.
+    pub import: Option<ImportView>,
 }
 
 impl ViewModel {
@@ -315,6 +321,8 @@ pub enum Action {
         folder: Option<PathBuf>,
     },
     RemoveCategory(String),
+    /// Imports this qBittorrent `BT_backup` folder.
+    Import(PathBuf),
 }
 
 /// The whole window.

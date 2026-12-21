@@ -10,12 +10,15 @@ use egui::{
 use egui_extras::{Column as TableColumn, TableBuilder};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use seedfast_core::model::{CategoryNode, Torrent};
+use seedfast_core::import::Source;
+use seedfast_core::model::{CategoryNode, Filter, Torrent};
 
 use super::format;
 use super::menu::{self, Tone};
-use super::widgets::{empty_state, inline_field, progress_bar};
-use super::{Action, DraggedTorrents, FolderPurpose, ViewModel};
+use super::widgets::{
+    EmptyState, EmptyStateChoice, empty_state, empty_state_with, inline_field, progress_bar,
+};
+use super::{Action, DraggedTorrents, FolderPurpose, ImportView, QBITTORRENT_OPEN, ViewModel};
 use crate::backend::Op;
 use crate::gui_state::{Column, Sort};
 use crate::icons::{Icon, state_icon};
@@ -34,6 +37,38 @@ const ARROW: f32 = 12.0;
 pub const EMPTY_TITLE: &str = "No torrents";
 pub const NO_MATCH_TITLE: &str = "No matching torrents";
 pub const ADD: &str = "Add Torrent…";
+pub const IMPORT_TITLE: &str = "Bring your torrents from qBittorrent";
+pub const IMPORT: &str = "Import from qBittorrent";
+
+/// The qBittorrent to offer: only while the whole list, unsearched, is what
+/// shows.
+fn import_offer(vm: &ViewModel) -> Option<&Source> {
+    if vm.filter != Filter::All || !vm.search.trim().is_empty() {
+        return None;
+    }
+    vm.import_source.as_deref()
+}
+
+fn offer_import(ui: &mut Ui, vm: &ViewModel, source: &Source, actions: &mut Vec<Action>) {
+    let running = matches!(vm.import, Some(ImportView::Running));
+    let found = format!("Found {}.", format::import_summary(source));
+    let state = EmptyState {
+        icon: Icon::Download,
+        title: IMPORT_TITLE,
+        text: Some(&found),
+        warning: source.running.then_some(QBITTORRENT_OPEN),
+        primary: (!running).then_some(IMPORT),
+        secondary: (!running).then_some(ADD),
+        busy: running.then_some("Importing…"),
+    };
+    match empty_state_with(ui, &state) {
+        Some(EmptyStateChoice::Primary) => {
+            actions.push(Action::Import(source.bt_backup.clone()));
+        }
+        Some(EmptyStateChoice::Secondary) => actions.push(Action::OpenAdd),
+        None => {}
+    }
+}
 
 #[must_use]
 pub fn show(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
@@ -44,7 +79,9 @@ pub fn show(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
     };
     let rows = vm.visible();
     if snapshot.torrents.is_empty() {
-        if empty_state(
+        if let Some(source) = import_offer(vm) {
+            offer_import(ui, vm, source, &mut actions);
+        } else if empty_state(
             ui,
             Icon::Inbox,
             EMPTY_TITLE,

@@ -16,7 +16,7 @@ use seedfast_core::config::{Config, ConfigError};
 use seedfast_core::control::{HostError, HostRequest};
 use seedfast_core::engine::ticker::Ticker;
 use seedfast_core::engine::{AddRequest, AddSource, Engine, EngineError, Inspected};
-use seedfast_core::import::{self, ImportReport};
+use seedfast_core::import::{self, ImportReport, Source};
 use seedfast_core::paths::Paths;
 use seedfast_core::secret::Secrets;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -145,6 +145,8 @@ pub enum Event {
     /// Whether the keyring holds a password for the API.
     ApiPassword(bool),
     Imported(Result<Arc<ImportReport>, String>),
+    /// The qBittorrent profile found on this machine, if any.
+    ImportSource(Option<Source>),
     Alert(Alert),
     /// Something worth knowing that is not a failure.
     Notice(String),
@@ -363,6 +365,7 @@ impl Worker {
                 self.engine = Some(engine);
                 self.last_snapshot = None;
                 self.emitter.send(Event::Running(config.clone()));
+                self.find_import_source();
             }
             Err(reason) => self.emitter.send(Event::EngineFailed {
                 reason,
@@ -487,19 +490,48 @@ impl Worker {
         }
     }
 
+    fn find_import_source(&self) {
+        let emitter = self.emitter.clone();
+        let home = self.paths.home.clone();
+        tokio::spawn(async move {
+            let source = blocking(move || import::detect(&home)).await.flatten();
+            emitter.send(Event::ImportSource(source));
+        });
+    }
+
+    /// Always ends in `Event::Imported`: the window shows the import as
+    /// running until it comes.
     fn import(&self, folder: PathBuf) {
-        let Some(engine) = self.engine() else {
+        let emitter = self.emitter.clone();
+        let Some(engine) = self.engine.clone() else {
+            emitter.send(Event::Imported(Err(NOT_RUNNING.to_owned())));
             return;
         };
-        let emitter = self.emitter.clone();
+        let home = self.paths.home.clone();
         tokio::spawn(async move {
-            let scanned = blocking(move || import::scan(&folder)).await;
-            let result = match scanned {
-                Some(Ok(items)) => Ok(Arc::new(engine.import(items, Vec::new()).await)),
-                Some(Err(err)) => Err(err.to_string()),
+            let read = blocking(move || {
+                let categories = Source::at(&folder)
+                    .and_then(|source| source.categories_file)
+                    .map(|file| import::read_categories(&file))
+                    .transpose();
+                (import::scan(&folder), categories)
+            })
+            .await;
+            let result = match read {
+                Some((Ok(items), categories)) => {
+                    let categories = categories.unwrap_or_else(|err| {
+                        emitter.send(Event::Notice(err.to_string()));
+                        None
+                    });
+                    let report = engine.import(items, categories.unwrap_or_default()).await;
+                    Ok(Arc::new(report))
+                }
+                Some((Err(err), _)) => Err(err.to_string()),
                 None => Err("The import stopped unexpectedly.".to_owned()),
             };
             emitter.send(Event::Imported(result));
+            let source = blocking(move || import::detect(&home)).await.flatten();
+            emitter.send(Event::ImportSource(source));
         });
     }
 
@@ -954,8 +986,10 @@ mod tests {
         config
     }
 
+    /// Asked on the wildcard address, where the engine listens: a port can
+    /// be free on loopback while a connection of another program holds it.
     fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
+        TcpListener::bind("[::]:0")
             .unwrap()
             .local_addr()
             .unwrap()
@@ -973,6 +1007,137 @@ mod tests {
         assert_eq!(detail_target(true, Some("abc")), Some("abc"));
         assert_eq!(detail_target(false, Some("abc")), None);
         assert_eq!(detail_target(true, None), None);
+    }
+
+    /// A qBittorrent profile under the worker's home, holding one torrent.
+    fn qbittorrent(root: &Path, categories: Option<&str>) -> PathBuf {
+        let home = Paths::under(root).home;
+        let backup = home.join(".local/share/qBittorrent/BT_backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(
+            backup.join(format!("{}.fastresume", "ab".repeat(20))),
+            b"de",
+        )
+        .unwrap();
+        if let Some(json) = categories {
+            let config = home.join(".config/qBittorrent");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("categories.json"), json).unwrap();
+        }
+        backup
+    }
+
+    /// Everything that arrives up to the first event `last` accepts.
+    async fn events_until(
+        events: &mpsc::Receiver<Event>,
+        last: impl Fn(&Event) -> bool,
+    ) -> Vec<Event> {
+        let mut seen = Vec::new();
+        for _ in 0..400 {
+            for event in events.try_iter() {
+                let done = last(&event);
+                seen.push(event);
+                if done {
+                    return seen;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the event never came: {seen:?}");
+    }
+
+    fn report_of(events: &[Event]) -> Arc<ImportReport> {
+        match events.last() {
+            Some(Event::Imported(Ok(report))) => report.clone(),
+            _ => panic!("expected a finished import, got {events:?}"),
+        }
+    }
+
+    async fn started(root: &Path) -> (Worker, mpsc::Receiver<Event>) {
+        offline_config(free_port())
+            .save(&Paths::under(root))
+            .unwrap();
+        let (mut worker, events) = worker(root);
+        worker.start_engine().await;
+        assert!(
+            worker.engine.is_some(),
+            "the engine did not start: {:?}",
+            events.try_iter().collect::<Vec<_>>()
+        );
+        (worker, events)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_engine_start_reports_the_qbittorrent_it_finds() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = qbittorrent(dir.path(), None);
+
+        let (mut worker, events) = started(dir.path()).await;
+
+        let seen = events_until(&events, |event| matches!(event, Event::ImportSource(_))).await;
+        let Some(Event::ImportSource(Some(source))) = seen.last() else {
+            panic!("expected a source, got {seen:?}");
+        };
+        assert_eq!(source.bt_backup, backup);
+        assert_eq!(source.torrents, 1);
+        worker.stop_engine().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_import_brings_the_categories_kept_beside_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let json =
+            r#"{"Games": {"save_path": ""}, "Games/Switch": {"save_path": "/games/switch"}}"#;
+        let backup = qbittorrent(dir.path(), Some(json));
+        let (mut worker, events) = started(dir.path()).await;
+
+        worker.import(backup);
+
+        let seen = events_until(&events, |event| matches!(event, Event::Imported(_))).await;
+        let report = report_of(&seen);
+        assert_eq!(report.added, ["ab".repeat(20)]);
+        assert_eq!(report.categories_added, 2);
+        assert_eq!(
+            worker.engine.as_ref().unwrap().categories_with_folders(),
+            [
+                ("Games".to_owned(), None),
+                ("Games/Switch".to_owned(), Some("/games/switch".into())),
+            ]
+        );
+        worker.stop_engine().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_damaged_categories_file_is_named_and_the_torrents_still_come() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = qbittorrent(dir.path(), Some("[1, 2"));
+        let (mut worker, events) = started(dir.path()).await;
+
+        worker.import(backup);
+
+        let seen = events_until(&events, |event| matches!(event, Event::Imported(_))).await;
+        assert_eq!(report_of(&seen).added, ["ab".repeat(20)]);
+        assert!(
+            seen.iter().any(
+                |event| matches!(event, Event::Notice(text) if text.contains("categories.json"))
+            ),
+            "{seen:?}"
+        );
+        worker.stop_engine().await;
+    }
+
+    #[tokio::test]
+    async fn an_import_without_an_engine_ends_as_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (worker, events) = worker(dir.path());
+
+        worker.import(dir.path().to_owned());
+
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Imported(Err(_))))
+        );
     }
 
     #[tokio::test]
@@ -1065,9 +1230,7 @@ mod tests {
     async fn applying_adding_settings_keeps_the_engine_running() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::under(dir.path());
-        offline_config(free_port()).save(&paths).unwrap();
-        let (mut worker, events) = worker(dir.path());
-        worker.start_engine().await;
+        let (mut worker, events) = started(dir.path()).await;
         let hash = "a".repeat(40);
         let engine = worker.engine.clone().unwrap();
         engine

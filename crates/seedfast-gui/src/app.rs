@@ -11,6 +11,7 @@ use jiff::Timestamp;
 use seedfast_core::alerts::Alert;
 use seedfast_core::config::Config;
 use seedfast_core::engine::{AddRequest, AddSource};
+use seedfast_core::import::Source;
 use seedfast_core::magnet::{display_name_of_magnet, info_hash_of_magnet};
 use seedfast_core::model::{CategoryNode, Filter};
 use seedfast_core::paths::Paths;
@@ -26,7 +27,7 @@ use crate::theme::{self, Palette, ThemeChoice, Themes};
 use crate::tray::{Tray, TrayAction};
 use crate::ui::{
     self, Action, AddAction, AddView, DetailView, FolderPurpose, ImportView, InspectState,
-    LogLevel, LogLine, SettingsView, ViewModel,
+    LogLevel, LogLine, SettingsView, ViewModel, format,
 };
 
 const APP_ID: &str = "seedfast-gui";
@@ -110,6 +111,8 @@ pub struct App {
     detail: Option<DetailView>,
     settings: Option<SettingsView>,
     api_password_saved: bool,
+    import_source: Option<Arc<Source>>,
+    import: Option<ImportView>,
     log: VecDeque<LogLine>,
     log_open: bool,
     window_hidden: bool,
@@ -171,6 +174,8 @@ impl App {
             detail: None,
             settings: None,
             api_password_saved: false,
+            import_source: None,
+            import: None,
             log: VecDeque::new(),
             log_open: false,
             window_hidden: false,
@@ -224,6 +229,8 @@ impl App {
                 api_password_saved: self.api_password_saved,
                 ..settings
             }),
+            import_source: self.import_source.clone(),
+            import: self.import.clone(),
             log: self
                 .log_open
                 .then(|| self.log.iter().cloned().collect::<Arc<[LogLine]>>()),
@@ -326,17 +333,25 @@ impl App {
                                 report.failed.len()
                             ),
                         );
+                        if !report.failed.is_empty() {
+                            let left_out =
+                                format::counted(report.failed.len(), "torrent", "torrents");
+                            self.error = Some(format!(
+                                "{left_out} could not be imported. Settings > Import lists them."
+                            ));
+                        }
                         ImportView::Done(report)
                     }
                     Err(reason) => {
-                        self.log(LogLevel::Error, format!("Import failed: {reason}"));
+                        let line = format!("Import failed: {reason}");
+                        self.log(LogLevel::Error, line.clone());
+                        self.error = Some(line);
                         ImportView::Failed(reason)
                     }
                 };
-                if let Some(settings) = &mut self.settings {
-                    settings.import = Some(view);
-                }
+                self.import = Some(view);
             }
+            Event::ImportSource(source) => self.import_source = source.map(Arc::new),
             Event::Alert(alert) => {
                 let (level, text) = alert_line(&alert);
                 self.log(level, text);
@@ -529,6 +544,7 @@ impl App {
             Action::CancelDelete => self.deleting = None,
             Action::ConfirmDelete { with_files } => self.confirm_delete(with_files),
             Action::PickFolder(purpose) => self.backend.send(Command::PickFolder(purpose)),
+            Action::Import(folder) => self.start_import(folder),
             Action::OpenFolder(path) => self.backend.send(Command::OpenFolder(path)),
             Action::ShowDetail(hash) => {
                 self.backend.send(Command::Detail(Some(hash.clone())));
@@ -858,13 +874,13 @@ impl App {
                     folder: Some(path),
                 });
             }
-            FolderPurpose::Import => {
-                if let Some(settings) = &mut self.settings {
-                    settings.import = Some(ImportView::Running);
-                }
-                self.backend.send(Command::Import(path));
-            }
+            FolderPurpose::Import => self.start_import(path),
         }
+    }
+
+    fn start_import(&mut self, bt_backup: std::path::PathBuf) {
+        self.import = Some(ImportView::Running);
+        self.backend.send(Command::Import(bt_backup));
     }
 
     fn name_of(&self, hash: &str) -> String {
@@ -1066,6 +1082,68 @@ mod tests {
         let vm = app.view_model();
         assert_eq!(vm.engine_failed.as_deref(), Some("port in use"));
         assert_eq!(vm.config, Some(config));
+    }
+
+    fn imported(added: &[&str], failed: &[&str]) -> Arc<seedfast_core::import::ImportReport> {
+        Arc::new(seedfast_core::import::ImportReport {
+            added: added.iter().map(|hash| (*hash).to_owned()).collect(),
+            failed: failed
+                .iter()
+                .map(|hash| ((*hash).to_owned(), "No torrent file".to_owned()))
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn asking_for_an_import_shows_it_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+
+        app.apply(
+            Action::Import("/qbt/BT_backup".into()),
+            &egui::Context::default(),
+        );
+
+        assert_eq!(app.view_model().import, Some(ImportView::Running));
+    }
+
+    #[test]
+    fn an_import_that_left_torrents_out_reaches_the_error_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let report = imported(&["aa"], &["bb"]);
+
+        app.handle_event(Event::Imported(Ok(report.clone())));
+
+        let vm = app.view_model();
+        assert_eq!(vm.import, Some(ImportView::Done(report)));
+        assert!(vm.error.is_some());
+    }
+
+    #[test]
+    fn an_import_that_could_not_run_reaches_the_error_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+
+        app.handle_event(Event::Imported(Err("Can't read /qbt".to_owned())));
+
+        let vm = app.view_model();
+        assert_eq!(
+            vm.import,
+            Some(ImportView::Failed("Can't read /qbt".to_owned()))
+        );
+        assert!(vm.error.is_some());
+    }
+
+    #[test]
+    fn a_clean_import_leaves_the_error_line_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+
+        app.handle_event(Event::Imported(Ok(imported(&["aa"], &[]))));
+
+        assert_eq!(app.view_model().error, None);
     }
 
     fn in_category(hash: &str, category: &str) -> Torrent {

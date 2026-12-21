@@ -4,14 +4,14 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{Frame, harness, torrent, view_model};
+use common::{Frame, harness, qbittorrent, torrent, view_model};
 use egui::Modifiers;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use seedfast_core::model::{Filter, State, StateFilter, Torrent};
 use seedfast_gui::backend::Op;
 use seedfast_gui::gui_state::{Column, Sort};
-use seedfast_gui::ui::{self, Action, ViewModel};
+use seedfast_gui::ui::{self, Action, ImportView, ViewModel};
 
 fn with_category(hash: &str, name: &str, category: &str) -> Torrent {
     Torrent {
@@ -889,6 +889,111 @@ fn an_empty_list_offers_to_add_a_torrent() {
     harness.run();
 
     assert_eq!(harness.state().actions, [Action::OpenAdd]);
+}
+
+const IMPORT: &str = "Import from qBittorrent";
+
+fn empty_with_qbittorrent(running: bool) -> ViewModel {
+    let mut vm = view_model(Vec::new(), &[]);
+    vm.import_source = Some(qbittorrent(running));
+    vm
+}
+
+#[test]
+fn an_empty_list_offers_the_import_when_qbittorrent_is_found() {
+    let mut harness = list(empty_with_qbittorrent(false));
+
+    harness.run();
+    harness.get_by_label("Bring your torrents from qBittorrent");
+    harness.get_by_label("Found 6 torrents and 10 categories.");
+    harness.get_by_label(IMPORT).click();
+    harness.run();
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Import(qbittorrent(false).bt_backup.clone())]
+    );
+}
+
+#[test]
+fn the_import_offer_keeps_add_torrent_beside_it() {
+    let mut harness = list(empty_with_qbittorrent(false));
+
+    harness.run();
+    harness.get_by_label("Add Torrent…").click();
+    harness.run();
+
+    assert_eq!(harness.state().actions, [Action::OpenAdd]);
+}
+
+#[test]
+fn the_import_offer_counts_one_of_each_in_the_singular() {
+    let mut vm = view_model(Vec::new(), &[]);
+    vm.import_source = Some(std::sync::Arc::new(seedfast_core::import::Source {
+        torrents: 1,
+        categories: 1,
+        ..(*qbittorrent(false)).clone()
+    }));
+    let mut harness = list(vm);
+
+    harness.run();
+
+    harness.get_by_label("Found 1 torrent and 1 category.");
+}
+
+#[test]
+fn the_import_offer_leaves_out_categories_when_there_are_none() {
+    let mut vm = view_model(Vec::new(), &[]);
+    vm.import_source = Some(std::sync::Arc::new(seedfast_core::import::Source {
+        categories_file: None,
+        categories: 0,
+        ..(*qbittorrent(false)).clone()
+    }));
+    let mut harness = list(vm);
+
+    harness.run();
+
+    harness.get_by_label("Found 6 torrents.");
+}
+
+#[test]
+fn a_search_or_a_filter_hides_the_import_offer() {
+    let mut searching = empty_with_qbittorrent(false);
+    searching.search = "dune".into();
+    let mut filtered = empty_with_qbittorrent(false);
+    filtered.filter = Filter::Uncategorized;
+
+    for vm in [searching, filtered] {
+        let mut harness = list(vm);
+        harness.run();
+
+        assert!(harness.query_by_label(IMPORT).is_none());
+        harness.get_by_label("No torrents");
+    }
+}
+
+#[test]
+fn the_import_offer_says_so_while_the_import_runs() {
+    let mut vm = empty_with_qbittorrent(false);
+    vm.import = Some(ImportView::Running);
+    let mut harness = list(vm);
+
+    harness.run_steps(5);
+
+    harness.get_by_label("Importing…");
+    assert!(harness.query_by_label(IMPORT).is_none());
+}
+
+#[test]
+fn the_import_offer_warns_while_qbittorrent_looks_open() {
+    let mut harness = list(empty_with_qbittorrent(true));
+
+    harness.run();
+
+    harness.get_by_label(
+        "qBittorrent looks open. Quit it first, or both will download the same files.",
+    );
+    harness.get_by_label(IMPORT);
 }
 
 #[test]

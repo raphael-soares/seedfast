@@ -24,11 +24,12 @@ mod warning_row;
 
 pub use alert::{AlertButton, alert};
 pub use button::{
-    ButtonKind, button_with_icon, destructive_button, primary_button, secondary_button,
+    ButtonKind, button_width, button_with_icon, destructive_button, primary_button,
+    secondary_button,
 };
 pub use chip::chip;
 pub use dialog::{DialogFrame, dialog, dialog_with_header, header_row};
-pub use empty_state::empty_state;
+pub use empty_state::{EmptyState, EmptyStateChoice, empty_state, empty_state_with};
 pub use icon_button::icon_button;
 pub use inline_error::inline_error;
 pub use list_row::list_row;

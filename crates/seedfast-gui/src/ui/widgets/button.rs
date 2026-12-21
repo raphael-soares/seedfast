@@ -71,6 +71,18 @@ pub fn button_with_icon(
     response
 }
 
+/// The width a button without an icon takes for `label`, for laying out a
+/// row of buttons before drawing it.
+#[must_use]
+pub fn button_width(ui: &Ui, label: &str) -> f32 {
+    let text = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        theme::headline(),
+        egui::Color32::PLACEHOLDER,
+    );
+    text.size().x + space::M * 2.0
+}
+
 pub fn primary_button(ui: &mut Ui, label: &str) -> egui::Response {
     button_with_icon(ui, ButtonKind::Primary, None, label)
 }

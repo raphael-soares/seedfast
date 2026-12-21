@@ -1,5 +1,7 @@
 //! Numbers as the window shows them.
 
+use seedfast_core::import::Source;
+
 const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
 
 /// A size in decimal units: `512 B`, `1.8 GB`.
@@ -23,6 +25,24 @@ pub fn bytes(count: u64) -> String {
 #[must_use]
 pub fn speed(bytes_per_second: u64) -> String {
     format!("{}/s", bytes(bytes_per_second))
+}
+
+/// A count with its noun: `1 torrent`, `6 torrents`.
+#[must_use]
+pub fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// What an import would bring: `6 torrents and 10 categories`, or only the
+/// torrents when the profile has no categories.
+#[must_use]
+pub fn import_summary(source: &Source) -> String {
+    let torrents = counted(source.torrents, "torrent", "torrents");
+    if source.categories == 0 {
+        return torrents;
+    }
+    let categories = counted(source.categories, "category", "categories");
+    format!("{torrents} and {categories}")
 }
 
 /// A span of seconds, truncated: `4 s`, `3 min`, `1 h 5 min`, `2 d 3 h`.
