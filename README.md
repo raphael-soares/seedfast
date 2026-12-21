@@ -42,9 +42,9 @@ seedfast is light or dark as the desktop asks. With the Noctalia shell it can ta
 
 ## Use
 
-Press **Add Torrent…** in the toolbar, paste a magnet with Ctrl+V over the list, or open a magnet link from a site. A magnet already on the clipboard fills the dialog when it opens. Pick a category, see where the torrent will be saved and how much room is left there, tick the files and folders you want, then **Add**. A magnet can be added before its file list arrives: every file downloads then.
+Press **+** above the list, paste a magnet with Ctrl+V over the list, or open a magnet link from a site. A magnet already on the clipboard fills the dialog when it opens. Pick a category, see where the torrent will be saved and how much room is left there, tick the files and folders you want, then **Add**. A magnet can be added before its file list arrives: every file downloads then.
 
-Select rows and the toolbar shows **Resume**, **Stop** and **Remove** for them. Right-click a row to start, stop, recheck, set a category or tags, move the data, copy the magnet, open the folder or delete.
+Select rows and press Space to stop or resume them, Delete to remove them and Enter to see one in detail. Right-click a row to start, stop, recheck, set a category or tags, move the data, copy the magnet, open the folder or delete. Type over the list, or press Ctrl+F, to search by name.
 
 Settings has these panes:
 
