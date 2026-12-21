@@ -889,6 +889,21 @@ fn column_names(actions: &[Action]) -> Vec<Column> {
 }
 
 #[test]
+fn every_column_stays_inside_the_window() {
+    let mut vm = three_rows();
+    vm.columns = Column::ALL.to_vec();
+    let mut harness = list(vm);
+
+    harness.run();
+
+    let widest = harness
+        .query_all_by_role(Role::Label)
+        .map(|label| label.rect().right())
+        .fold(0.0, f32::max);
+    assert!(widest > 0.0 && widest <= 900.0, "{widest}");
+}
+
+#[test]
 fn column_order_persists() {
     let mut harness = list(three_rows());
 
@@ -899,7 +914,7 @@ fn column_order_persists() {
 
     let columns = column_names(&harness.state().actions);
     let mut expected = Column::DEFAULT.to_vec();
-    expected.swap(5, 6);
+    expected.swap(4, 5);
     assert_eq!(columns, expected);
 }
 

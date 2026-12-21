@@ -88,7 +88,18 @@ impl Column {
     ];
 
     /// The columns a first run shows, in order.
-    pub const DEFAULT: [Self; 8] = [
+    pub const DEFAULT: [Self; 6] = [
+        Self::Name,
+        Self::Status,
+        Self::Size,
+        Self::DownSpeed,
+        Self::UpSpeed,
+        Self::Ratio,
+    ];
+
+    /// What a first run showed up to 0.3.2. A file that still holds it was
+    /// never changed by hand, so it follows the default.
+    const OLD_DEFAULT: [Self; 8] = [
         Self::Name,
         Self::Status,
         Self::Size,
@@ -170,6 +181,9 @@ impl GuiState {
                 state.sidebar_width = state
                     .sidebar_width
                     .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+                if state.columns == Column::OLD_DEFAULT {
+                    state.columns = Column::DEFAULT.to_vec();
+                }
                 if !state.columns.contains(&Column::Name) {
                     state.columns.insert(0, Column::Name);
                 }
@@ -228,6 +242,19 @@ mod tests {
         std::fs::write(&path, saved.to_json().unwrap()).unwrap();
 
         assert_eq!(GuiState::load(&path), saved);
+    }
+
+    #[test]
+    fn the_old_default_columns_become_the_new_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.json");
+        std::fs::write(
+            &path,
+            r#"{"columns": ["name", "status", "size", "down_speed", "up_speed", "eta", "ratio", "category"]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(GuiState::load(&path).columns, Column::DEFAULT);
     }
 
     #[test]

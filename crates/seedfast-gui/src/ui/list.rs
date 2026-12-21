@@ -20,7 +20,7 @@ use super::widgets::{EmptyState, EmptyStateChoice, empty_state, empty_state_with
 use super::{Action, DraggedTorrents, FolderPurpose, ImportView, QBITTORRENT_OPEN, ViewModel};
 use crate::backend::Op;
 use crate::gui_state::{Column, Sort};
-use crate::icons::{Icon, state_icon};
+use crate::icons::Icon;
 use crate::snapshot::Snapshot;
 use crate::theme::{self, Palette, radius, size, space};
 
@@ -28,7 +28,7 @@ const HEADER_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = size::SIDEBAR_ROW_HEIGHT;
 const PERCENT_WIDTH: f32 = 36.0;
 const BAR_WIDTH: f32 = 72.0;
-const STATE_ICON: f32 = 14.0;
+const NAME_SHARE: f32 = 0.4;
 const MENU_WIDTH: f32 = 220.0;
 const ARROW: f32 = 12.0;
 
@@ -193,24 +193,17 @@ fn right_aligned(column: Column) -> bool {
     )
 }
 
-fn spec(column: Column) -> TableColumn {
-    match column {
-        Column::Name => TableColumn::remainder().at_least(140.0),
-        Column::Progress => TableColumn::initial(110.0).at_least(80.0),
-        Column::Status => TableColumn::initial(140.0).at_least(96.0),
-        Column::Seeds | Column::Peers | Column::Ratio => TableColumn::initial(56.0).at_least(44.0),
-        Column::Size | Column::Eta => TableColumn::initial(80.0).at_least(48.0),
-        Column::DownSpeed | Column::UpSpeed | Column::Downloaded | Column::Uploaded => {
-            TableColumn::initial(84.0).at_least(56.0)
-        }
-        Column::Added | Column::Completed | Column::SeedingTime => {
-            TableColumn::initial(130.0).at_least(80.0)
-        }
-        Column::Category | Column::Tags | Column::SavePath | Column::Trackers => {
-            TableColumn::initial(160.0).at_least(80.0)
-        }
+/// The width of the Name column and of each other one. Name takes its
+/// share of `total`; the others split what the gaps between columns leave.
+#[allow(clippy::cast_precision_loss)] // a handful of columns
+fn widths(total: f32, columns: usize, gap: f32) -> (f32, f32) {
+    let others = columns.saturating_sub(1);
+    if others == 0 {
+        return (total, 0.0);
     }
-    .clip(true)
+    let name = total * NAME_SHARE;
+    let shared = total - name - gap * others as f32;
+    (name, (shared / others as f32).max(0.0))
 }
 
 fn table(
@@ -230,16 +223,17 @@ fn table(
     ui.scope(|ui| {
         ui.style_mut().interaction.selectable_labels = false;
         ui.spacing_mut().item_spacing.x = space::S;
-        // The column edges show only under the pointer, where they resize.
-        ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
+        let total = ui.available_width() - ui.spacing().scroll.allocated_width();
+        let (name, other) = widths(total, columns.len(), space::S);
         let mut builder = TableBuilder::new(ui)
             .id_salt(("seedfast-list", columns))
             .sense(Sense::click_and_drag())
-            .resizable(true)
+            .resizable(false)
             .auto_shrink([false, false])
             .cell_layout(Layout::left_to_right(Align::Center));
         for column in columns {
-            builder = builder.column(spec(*column));
+            let width = if *column == Column::Name { name } else { other };
+            builder = builder.column(TableColumn::exact(width).clip(true));
         }
         builder
             .header(HEADER_HEIGHT, |mut header| {
@@ -468,10 +462,6 @@ fn cell_content(ui: &mut Ui, t: &Torrent, column: Column, palette: &Palette) {
     let secondary = palette.secondary;
     match column {
         Column::Name => {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let tint = theme::tone(palette, theme::state_tone(t.state));
-            ui.add(state_icon(t.state).image(tint, STATE_ICON))
-                .on_hover_text(t.state.label());
             let ink = if t.state.is_stopped() {
                 palette.secondary
             } else {
@@ -895,5 +885,29 @@ fn flatten<'a>(nodes: &'a [CategoryNode], out: &mut Vec<&'a str>) {
     for node in nodes {
         out.push(&node.path);
         flatten(&node.children, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(got: (f32, f32), want: (f32, f32)) -> bool {
+        (got.0 - want.0).abs() < 0.001 && (got.1 - want.1).abs() < 0.001
+    }
+
+    #[test]
+    fn the_name_takes_forty_percent_and_the_rest_is_shared() {
+        assert!(close(widths(1000.0, 6, 0.0), (400.0, 120.0)));
+    }
+
+    #[test]
+    fn the_name_alone_takes_everything() {
+        assert!(close(widths(1000.0, 1, 8.0), (1000.0, 0.0)));
+    }
+
+    #[test]
+    fn the_gaps_come_out_of_the_shared_part() {
+        assert!(close(widths(1000.0, 3, 10.0), (400.0, 290.0)));
     }
 }
