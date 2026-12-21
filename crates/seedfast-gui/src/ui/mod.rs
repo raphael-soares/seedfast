@@ -32,7 +32,7 @@ use crate::backend::Op;
 use crate::gui_state::{Column, Sort};
 use crate::icons::Icon;
 use crate::snapshot::{DetailData, Snapshot};
-use crate::theme;
+use crate::theme::{self, ThemeChoice, Themes};
 
 use widgets::empty_state;
 
@@ -123,8 +123,6 @@ pub enum DetailTab {
     Files,
     Trackers,
     Peers,
-    /// Category, tags and where the data lives.
-    Options,
 }
 
 /// The detail pane while it shows one torrent.
@@ -151,6 +149,7 @@ pub enum FolderPurpose {
 pub enum SettingsPane {
     #[default]
     General,
+    Appearance,
     Connection,
     Speed,
     Seeding,
@@ -194,6 +193,25 @@ pub struct LogLine {
     pub text: String,
 }
 
+/// The palette files of the themes folder, as the Appearance pane lists them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThemeFiles {
+    /// File names, sorted.
+    pub names: Vec<String>,
+    /// One line per file that could not be used.
+    pub errors: Vec<String>,
+}
+
+impl ThemeFiles {
+    #[must_use]
+    pub fn of(themes: &Themes) -> Self {
+        Self {
+            names: themes.names(),
+            errors: themes.errors().to_vec(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ViewModel {
     /// The engine's state; `None` until the first poll answers.
@@ -231,6 +249,8 @@ pub struct ViewModel {
     pub import_source: Option<Arc<Source>>,
     /// The import that runs, or how the last one ended.
     pub import: Option<ImportView>,
+    pub theme: ThemeChoice,
+    pub themes: Arc<ThemeFiles>,
 }
 
 impl ViewModel {
@@ -349,6 +369,7 @@ pub enum Action {
     OpenSettings,
     CloseSettings,
     SelectSettingsPane(SettingsPane),
+    SetTheme(ThemeChoice),
     /// Applies and saves the whole configuration.
     SaveConfig(Box<Config>),
     /// Empty removes the password.

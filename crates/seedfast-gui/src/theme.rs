@@ -191,6 +191,9 @@ pub fn state_tone(state: State) -> Tone {
     }
 }
 
+/// The palette file the Noctalia template writes.
+pub const NOCTALIA_FILE: &str = "noctalia.json";
+
 /// Which palette the user picked. Serialized as `"system"`, `"light"`,
 /// `"dark"` or the theme file's name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -1,9 +1,9 @@
 //! A torrent's files as folders that fold, each with a box that sets every
-//! file inside it. The add dialog and the detail's Files tab draw the same
-//! tree.
+//! file inside it, under one row that counts them and sets them all. The add
+//! dialog and the detail's Files tab draw the same tree.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::Path;
@@ -17,7 +17,7 @@ use egui::{
 use seedfast_core::engine::FileEntry;
 
 use super::format;
-use super::widgets::{list_row, row_cell};
+use super::widgets::{plain_row, row_cell};
 use crate::icons::Icon;
 use crate::theme::{self, Palette, size, space};
 
@@ -92,14 +92,19 @@ struct Tree {
     nodes: Vec<Node>,
     /// Positions in the file slice, in the order the tree shows them.
     leaves: Vec<usize>,
+    size: u64,
+    /// Whether any row folds, so a flat list keeps no room for chevrons.
+    folds: bool,
 }
 
 impl Tree {
-    fn build(root_name: &str, files: &[FileEntry]) -> Self {
+    fn build(files: &[FileEntry]) -> Self {
+        let weights = folder_weights(files);
         let mut leaves: Vec<usize> = (0..files.len()).collect();
-        leaves.sort_by(|&a, &b| shown_before(&files[a].path, &files[b].path));
+        leaves.sort_by(|&a, &b| shown_before(&weights, &files[a], &files[b]));
         let mut nodes: Vec<Node> = Vec::with_capacity(files.len() + 1);
         let mut open: Vec<usize> = Vec::new();
+        let mut size = 0_u64;
         for (leaf, &position) in leaves.iter().enumerate() {
             let file = &files[position];
             let parts: Vec<_> = file.path.iter().map(OsStr::to_string_lossy).collect();
@@ -130,14 +135,11 @@ impl Tree {
             for &folder in &open {
                 nodes[folder].size = nodes[folder].size.saturating_add(file.size);
             }
+            size = size.saturating_add(file.size);
             let index = nodes.len();
-            let (name, path) = match parts.last() {
-                Some(name) => (name.to_string(), file.path.display().to_string()),
-                None => (root_name.to_owned(), root_name.to_owned()),
-            };
             nodes.push(Node {
-                name,
-                path,
+                name: parts.last().map(ToString::to_string).unwrap_or_default(),
+                path: file.path.display().to_string(),
                 depth: depth(open.len()),
                 size: file.size,
                 folder: false,
@@ -146,46 +148,32 @@ impl Tree {
             });
         }
         close(&mut nodes, &mut open, 0, leaves.len());
-        let mut tree = Self { nodes, leaves };
-        if tree.top_entries() > 1 {
-            tree.hang_from(root_name);
-        }
+        let mut tree = Self {
+            nodes,
+            leaves,
+            size,
+            folds: false,
+        };
+        tree.drop_own_folder();
+        tree.folds = tree.nodes.iter().any(|node| node.folder);
         tree
     }
 
-    fn top_entries(&self) -> usize {
-        let mut count = 0;
-        let mut node = 0;
-        while let Some(current) = self.nodes.get(node) {
-            count += 1;
-            node = current.end;
-        }
-        count
-    }
-
-    /// Puts one row above everything, so there is a box for the whole torrent.
-    fn hang_from(&mut self, root_name: &str) {
-        for node in &mut self.nodes {
-            node.depth = node.depth.saturating_add(1);
-            node.end += 1;
-        }
-        let size = self
+    /// A folder that holds the whole torrent says nothing the window's title
+    /// does not: what is inside it moves up to the top. Paths keep its name.
+    fn drop_own_folder(&mut self) {
+        let alone = self
             .nodes
-            .iter()
-            .filter(|node| !node.folder)
-            .fold(0_u64, |sum, node| sum.saturating_add(node.size));
-        self.nodes.insert(
-            0,
-            Node {
-                name: root_name.to_owned(),
-                path: root_name.to_owned(),
-                depth: 0,
-                size,
-                folder: true,
-                leaves: 0..self.leaves.len(),
-                end: self.nodes.len() + 1,
-            },
-        );
+            .first()
+            .is_some_and(|top| top.folder && top.end == self.nodes.len());
+        if !alone {
+            return;
+        }
+        self.nodes.remove(0);
+        for node in &mut self.nodes {
+            node.depth = node.depth.saturating_sub(1);
+            node.end -= 1;
+        }
     }
 
     /// The nodes on screen, top to bottom: a closed folder hides what is in it.
@@ -216,20 +204,74 @@ fn depth(folders_above: usize) -> u16 {
     u16::try_from(folders_above).unwrap_or(u16::MAX)
 }
 
-/// Folders before files, then by name without regard to case.
-fn shown_before(a: &Path, b: &Path) -> Ordering {
-    let (mut left, mut right) = (a.iter().peekable(), b.iter().peekable());
-    loop {
-        match (left.next(), right.next()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) if x == y => {}
-            (Some(x), Some(y)) => {
-                let folders = right.peek().is_some().cmp(&left.peek().is_some());
-                return folders.then_with(|| caseless(x, y)).then_with(|| x.cmp(y));
+fn folder_weights(files: &[FileEntry]) -> HashMap<&Path, u64> {
+    let mut weights: HashMap<&Path, u64> = HashMap::new();
+    for file in files {
+        for folder in file.path.ancestors().skip(1) {
+            if folder.as_os_str().is_empty() {
+                break;
             }
+            let weight = weights.entry(folder).or_default();
+            *weight = weight.saturating_add(file.size);
         }
+    }
+    weights
+}
+
+/// What stands for `file` among the entries `depth` folders down: the file
+/// itself, or the folder on its way.
+struct Entry<'a> {
+    name: &'a OsStr,
+    weight: u64,
+    folder: bool,
+}
+
+fn entry_at<'a>(
+    weights: &HashMap<&Path, u64>,
+    file: &'a FileEntry,
+    parts: usize,
+    depth: usize,
+) -> Option<Entry<'a>> {
+    let below = parts.checked_sub(depth + 1)?;
+    let path = file.path.ancestors().nth(below)?;
+    let folder = below > 0;
+    Some(Entry {
+        name: path.file_name()?,
+        weight: if folder {
+            weights.get(path).copied().unwrap_or(0)
+        } else {
+            file.size
+        },
+        folder,
+    })
+}
+
+/// Larger first within a folder, a folder weighing what is below it; then by
+/// name without regard to case.
+fn shown_before(weights: &HashMap<&Path, u64>, a: &FileEntry, b: &FileEntry) -> Ordering {
+    let (left_parts, right_parts) = (a.path.iter().count(), b.path.iter().count());
+    let shared = a
+        .path
+        .iter()
+        .zip(b.path.iter())
+        .take_while(|(x, y)| x == y)
+        .count();
+    // A file and a folder of one name are two entries of the same folder.
+    let depth = shared
+        .min(left_parts.saturating_sub(1))
+        .min(right_parts.saturating_sub(1));
+    let left = entry_at(weights, a, left_parts, depth);
+    let right = entry_at(weights, b, right_parts, depth);
+    match (left, right) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(left), Some(right)) => right
+            .weight
+            .cmp(&left.weight)
+            .then_with(|| caseless(left.name, right.name))
+            .then_with(|| left.name.cmp(right.name))
+            .then_with(|| left.folder.cmp(&right.folder)),
     }
 }
 
@@ -240,8 +282,8 @@ fn caseless(a: &OsStr, b: &OsStr) -> Ordering {
         .cmp(b.chars().flat_map(char::to_lowercase))
 }
 
-/// The tree and its open folders, kept between frames so that drawing costs
-/// the rows in view and not the file count.
+/// The tree and its open folders, kept between frames so that the build is
+/// paid once and the scroll area draws only the rows in view.
 #[derive(Clone)]
 struct Shown {
     /// The torrent and file count it was built for; another one rebuilds it.
@@ -252,14 +294,13 @@ struct Shown {
 }
 
 impl Shown {
-    fn load(ui: &Ui, id: Id, built_for: Id, root_name: &str, files: &[FileEntry]) -> Self {
+    fn load(ui: &Ui, id: Id, built_for: Id, files: &[FileEntry]) -> Self {
         let kept = ui.data(|data| data.get_temp::<Self>(id));
         if let Some(shown) = kept.filter(|shown| shown.built_for == built_for) {
             return shown;
         }
-        let tree = Tree::build(root_name, files);
-        let top_folder = tree.nodes.first().filter(|node| node.folder).map(|_| 0);
-        let open: BTreeSet<usize> = top_folder.into_iter().collect();
+        let tree = Tree::build(files);
+        let open = BTreeSet::new();
         let shown = Self {
             built_for,
             rows: tree.rows(&open),
@@ -292,9 +333,27 @@ enum Tick {
     All,
 }
 
+impl Tick {
+    fn of(kept: usize, all: usize) -> Self {
+        match kept {
+            0 => Self::None,
+            kept if kept == all => Self::All,
+            _ => Self::Some,
+        }
+    }
+}
+
 enum Clicked {
     Box(Change),
     Fold(usize),
+}
+
+struct Line<'a> {
+    text: &'a str,
+    hover: Option<&'a str>,
+    tick: Tick,
+    done: u64,
+    size: u64,
 }
 
 struct Rows<'a> {
@@ -302,11 +361,64 @@ struct Rows<'a> {
     files: &'a [FileEntry],
     options: &'a Options<'a>,
     palette: &'a Palette,
-    /// Files wanted in the whole torrent; counted only for `keep_one`.
+    /// Files wanted in the whole torrent.
     wanted: usize,
+    /// Bytes on disk in the whole torrent.
+    done: u64,
 }
 
 impl Rows<'_> {
+    fn change<'f>(&self, files: impl Iterator<Item = &'f FileEntry>, wanted: bool) -> Change {
+        Change {
+            indices: files
+                .filter(|file| (self.options.wanted)(file) != wanted)
+                .map(|file| file.index)
+                .collect(),
+            wanted,
+        }
+    }
+
+    fn gutter(&self, ui: &mut Ui) -> Option<egui::Rect> {
+        self.shown.tree.folds.then(|| {
+            ui.allocate_exact_size(Vec2::splat(CHEVRON), Sense::hover())
+                .0
+        })
+    }
+
+    fn summary(&self, ui: &mut Ui) -> Option<Change> {
+        let count = self.files.len();
+        let tick = Tick::of(self.wanted, count);
+        let text = if count == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{count} files")
+        };
+        let mut change = None;
+        let row = plain_row(ui, self.options.row_height, |ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            self.gutter(ui);
+            if let Some(wanted) = self.tick_box(ui, "all files", tick, self.wanted) {
+                change = Some(self.change(self.files.iter(), wanted));
+            }
+            self.cells(
+                ui,
+                &Line {
+                    text: &text,
+                    hover: None,
+                    tick,
+                    done: self.done,
+                    size: self.shown.tree.size,
+                },
+            );
+        });
+        ui.painter().hline(
+            row.rect.x_range(),
+            row.rect.bottom() - 0.5,
+            Stroke::new(1.0, self.palette.outline),
+        );
+        change
+    }
+
     fn row(&self, ui: &mut Ui, index: usize) -> Option<Clicked> {
         let node = &self.shown.tree.nodes[index];
         let inside = &self.shown.tree.leaves[node.leaves.clone()];
@@ -316,19 +428,15 @@ impl Rows<'_> {
             kept += usize::from((self.options.wanted)(file));
             done = done.saturating_add(file.done.min(file.size));
         }
-        let tick = match kept {
-            0 => Tick::None,
-            all if all == inside.len() => Tick::All,
-            _ => Tick::Some,
-        };
+        let tick = Tick::of(kept, inside.len());
         let open = self.shown.open.contains(&index);
         let mut clicked = None;
-        let height = self.options.row_height;
-        let response = list_row(ui, height, |ui| {
+        let response = plain_row(ui, self.options.row_height, |ui| {
             ui.spacing_mut().item_spacing.x = space::S;
             ui.add_space(f32::from(node.depth) * INDENT);
-            let (chevron, _) = ui.allocate_exact_size(Vec2::splat(CHEVRON), Sense::hover());
-            if node.folder {
+            if let Some(chevron) = self.gutter(ui)
+                && node.folder
+            {
                 let icon = if open {
                     Icon::ChevronDown
                 } else {
@@ -336,18 +444,20 @@ impl Rows<'_> {
                 };
                 icon.image(self.palette.dim, CHEVRON).paint_at(ui, chevron);
             }
-            if let Some(wanted) = self.tick_box(ui, node, tick, kept) {
-                clicked = Some(Clicked::Box(Change {
-                    indices: inside
-                        .iter()
-                        .map(|&position| &self.files[position])
-                        .filter(|file| (self.options.wanted)(file) != wanted)
-                        .map(|file| file.index)
-                        .collect(),
-                    wanted,
-                }));
+            if let Some(wanted) = self.tick_box(ui, &node.path, tick, kept) {
+                let files = inside.iter().map(|&position| &self.files[position]);
+                clicked = Some(Clicked::Box(self.change(files, wanted)));
             }
-            self.cells(ui, node, tick, done);
+            self.cells(
+                ui,
+                &Line {
+                    text: &node.name,
+                    hover: Some(&node.path),
+                    tick,
+                    done,
+                    size: node.size,
+                },
+            );
         });
         if node.folder {
             response.widget_info(|| {
@@ -361,8 +471,8 @@ impl Rows<'_> {
         clicked
     }
 
-    /// What the box was set to, when it was clicked.
-    fn tick_box(&self, ui: &mut Ui, node: &Node, tick: Tick, kept: usize) -> Option<bool> {
+    /// What the box of `what` was set to, when it was clicked.
+    fn tick_box(&self, ui: &mut Ui, what: &str, tick: Tick, kept: usize) -> Option<bool> {
         let locked = self.options.keep_one && tick == Tick::All && kept == self.wanted;
         let mut checked = tick == Tick::All;
         ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, self.palette.dim);
@@ -372,7 +482,7 @@ impl Rows<'_> {
             Checkbox::without_text(&mut checked).indeterminate(mixed),
         );
         response.widget_info(|| {
-            let label = format!("{} {}", self.options.verb, node.path);
+            let label = format!("{} {what}", self.options.verb);
             if mixed {
                 WidgetInfo::labeled(WidgetType::Checkbox, !locked, label)
             } else {
@@ -389,10 +499,10 @@ impl Rows<'_> {
         changed.then_some(checked)
     }
 
-    fn cells(&self, ui: &mut Ui, node: &Node, tick: Tick, done: u64) {
+    fn cells(&self, ui: &mut Ui, line: &Line<'_>) {
         let palette = self.palette;
         let height = self.options.row_height;
-        let color = if tick == Tick::None {
+        let color = if line.tick == Tick::None {
             palette.dim
         } else {
             palette.text
@@ -402,12 +512,17 @@ impl Rows<'_> {
         } else {
             0.0
         };
+        // The scroll bar floats over the right end of the rows.
+        let scroll = &ui.spacing().scroll;
+        let bar = scroll.floating_width + scroll.bar_outer_margin;
         let name_width =
-            (ui.available_width() - percent_width - SIZE_WIDTH - space::S).max(size::ICON);
+            (ui.available_width() - percent_width - SIZE_WIDTH - space::S - bar).max(size::ICON);
         row_cell(ui, Vec2::new(name_width, height), Align::Min, |ui| {
-            let name = RichText::new(&node.name).font(theme::body()).color(color);
-            ui.add(Label::new(name).truncate().selectable(false))
-                .on_hover_text(&node.path);
+            let name = RichText::new(line.text).font(theme::body()).color(color);
+            let label = ui.add(Label::new(name).truncate().selectable(false));
+            if let Some(hover) = line.hover {
+                label.on_hover_text(hover);
+            }
         });
         let figure = |ui: &mut Ui, width: f32, text: String| {
             row_cell(ui, Vec2::new(width, height), Align::Max, |ui| {
@@ -418,9 +533,9 @@ impl Rows<'_> {
             });
         };
         if self.options.progress {
-            figure(ui, PERCENT_WIDTH, percent(done, node.size));
+            figure(ui, PERCENT_WIDTH, percent(line.done, line.size));
         }
-        figure(ui, SIZE_WIDTH, format::bytes(node.size));
+        figure(ui, SIZE_WIDTH, format::bytes(line.size));
     }
 }
 
@@ -434,24 +549,22 @@ fn percent(done: u64, size: u64) -> String {
 
 /// Draws `files` as a tree that fills the space it is given. `salt` tells
 /// two trees on screen apart; `key` names the torrent, and the tree is built
-/// again only when it or the file count changes. `root_name` is the row
-/// everything hangs from when the torrent has more than one entry at the top.
+/// again only when it or the file count changes.
 pub fn show(
     ui: &mut Ui,
     salt: &str,
     key: &str,
-    root_name: &str,
     files: &[FileEntry],
     options: &Options<'_>,
 ) -> Option<Change> {
     let id = Id::new(("file-tree", salt));
-    let built_for = Id::new((key, root_name, files.len()));
-    let shown = Shown::load(ui, id, built_for, root_name, files);
-    let wanted = if options.keep_one {
-        files.iter().filter(|file| (options.wanted)(file)).count()
-    } else {
-        0
-    };
+    let built_for = Id::new((key, files.len()));
+    let shown = Shown::load(ui, id, built_for, files);
+    let (mut wanted, mut done) = (0_usize, 0_u64);
+    for file in files {
+        wanted += usize::from((options.wanted)(file));
+        done = done.saturating_add(file.done.min(file.size));
+    }
     let palette = theme::palette(ui.ctx());
     let rows = Rows {
         shown: &shown,
@@ -459,19 +572,30 @@ pub fn show(
         options,
         palette: &palette,
         wanted,
+        done,
     };
     let mut clicked = None;
-    ScrollArea::vertical()
-        .id_salt(id)
-        .auto_shrink([false, false])
-        .show_rows(ui, options.row_height, shown.rows.len(), |ui, range| {
+    let all = ui
+        .scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for &index in &shown.rows[range] {
-                if let Some(click) = rows.row(ui, index) {
-                    clicked = Some(click);
-                }
-            }
-        });
+            let all = rows.summary(ui);
+            ScrollArea::vertical()
+                .id_salt(id)
+                .auto_shrink([false, false])
+                .show_rows(ui, options.row_height, shown.rows.len(), |ui, range| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for &index in &shown.rows[range] {
+                        if let Some(click) = rows.row(ui, index) {
+                            clicked = Some(click);
+                        }
+                    }
+                });
+            all
+        })
+        .inner;
+    if all.is_some() {
+        return all;
+    }
     match clicked? {
         Clicked::Box(change) => Some(change),
         Clicked::Fold(node) => {

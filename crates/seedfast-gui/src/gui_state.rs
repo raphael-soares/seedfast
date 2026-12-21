@@ -6,6 +6,8 @@ use fastframe_shell::window::Geometry;
 use seedfast_core::paths::Paths;
 use serde::{Deserialize, Serialize};
 
+use crate::theme::{NOCTALIA_FILE, ThemeChoice};
+
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 240.0;
@@ -143,6 +145,9 @@ pub struct GuiState {
     pub last_category: String,
     /// The order the rows were dragged into, as hashes.
     pub order: Vec<String>,
+    /// A file written before this key existed follows the Noctalia palette,
+    /// as every install did; without that palette file it reads as System.
+    pub theme: ThemeChoice,
 }
 
 impl Default for GuiState {
@@ -154,6 +159,7 @@ impl Default for GuiState {
             sort: Sort::default(),
             last_category: String::new(),
             order: Vec::new(),
+            theme: ThemeChoice::Named(NOCTALIA_FILE.to_owned()),
         }
     }
 }
@@ -238,6 +244,7 @@ mod tests {
             },
             last_category: "Books/Mangas".into(),
             order: vec!["bb".into(), "aa".into()],
+            theme: ThemeChoice::Dark,
         };
         std::fs::write(&path, saved.to_json().unwrap()).unwrap();
 
@@ -255,6 +262,18 @@ mod tests {
         .unwrap();
 
         assert_eq!(GuiState::load(&path).columns, Column::DEFAULT);
+    }
+
+    #[test]
+    fn a_file_without_a_theme_follows_noctalia() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui.json");
+        std::fs::write(&path, r#"{"sidebar_width": 250.0}"#).unwrap();
+
+        assert_eq!(
+            GuiState::load(&path).theme,
+            ThemeChoice::Named("noctalia.json".to_owned())
+        );
     }
 
     #[test]

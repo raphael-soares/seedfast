@@ -495,14 +495,7 @@ fn files(ui: &mut Ui, inspected: &Inspected, draft: &mut Draft) {
         keep_one: false,
         row_height: FILE_ROW,
     };
-    let change = file_tree::show(
-        ui,
-        "add-files",
-        &inspected.hash,
-        &inspected.name,
-        &inspected.files,
-        &options,
-    );
+    let change = file_tree::show(ui, "add-files", &inspected.hash, &inspected.files, &options);
     for index in change.map(|change| change.indices).unwrap_or_default() {
         if !draft.flipped.remove(&index) {
             draft.flipped.insert(index);

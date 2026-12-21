@@ -9,7 +9,7 @@ use egui::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use seedfast_core::engine::{FileEntry, Peer};
-use seedfast_core::model::{CategoryNode, Torrent};
+use seedfast_core::model::{CategoryNode, Status, Torrent};
 
 use super::file_tree;
 use super::format;
@@ -20,24 +20,18 @@ use super::widgets::{
 };
 use super::{Action, DetailTab, DetailView, FolderPurpose, ViewModel};
 use crate::backend::Op;
-use crate::icons::{Icon, state_icon};
+use crate::icons::Icon;
 use crate::snapshot::DetailData;
 use crate::theme::{self, Palette, radius, size, space};
 
-const TABS: [(DetailTab, Icon, &str); 5] = [
+const TABS: [(DetailTab, Icon, &str); 4] = [
     (DetailTab::General, Icon::Info, "General"),
     (DetailTab::Files, Icon::File, "Files"),
     (DetailTab::Trackers, Icon::RadioTower, "Trackers"),
     (DetailTab::Peers, Icon::Users, "Peers"),
-    (DetailTab::Options, Icon::Sliders, "Options"),
 ];
 const MAX_SIZE: Vec2 = Vec2::new(920.0, 600.0);
-const HEADER_TOP: f32 = 6.0;
-const HEADER_ROW: f32 = 46.0;
-const HEADER_ICON: f32 = 20.0;
-const HEADER_BAR_GAP: f32 = 8.0;
-const HEADER_WITH_BAR: f32 = HEADER_TOP + HEADER_ROW + HEADER_BAR_GAP + 6.0 + 8.0;
-const HEADER_WITHOUT_BAR: f32 = HEADER_TOP + HEADER_ROW + 8.0;
+const STATUS_BAR: f32 = 160.0;
 const CARD_ROW: f32 = 34.0;
 const CARD_PAD: Margin = Margin::symmetric(12, 8);
 const STAT_COUNT: usize = 4;
@@ -57,12 +51,8 @@ pub fn show(ui: &mut Ui, vm: &ViewModel, detail: &DetailView) -> Vec<Action> {
         .filter(|data| data.hash == detail.hash);
     let frame = DialogFrame {
         max_size: MAX_SIZE,
-        header_height: if torrent.is_some_and(|t| t.progress < 1.0) {
-            HEADER_WITH_BAR
-        } else {
-            HEADER_WITHOUT_BAR
-        },
         body_scrolls: false,
+        ..DialogFrame::default()
     };
     let mut navigation = Vec::new();
     let mut shown = Vec::new();
@@ -115,19 +105,9 @@ fn step(ctx: &egui::Context, vm: &ViewModel, hash: &str) -> Option<Action> {
 }
 
 fn header(ui: &mut Ui, torrent: Option<&Torrent>) -> bool {
-    let Some(torrent) = torrent else {
-        ui.add_space(HEADER_TOP);
-        return header_row(ui, HEADER_ROW, |_| {});
-    };
     let palette = theme::palette(ui.ctx());
-    let tint = theme::tone(&palette, theme::state_tone(torrent.state));
-    ui.spacing_mut().item_spacing.y = 0.0;
-    ui.add_space(HEADER_TOP);
-    let close = header_row(ui, HEADER_ROW, |ui| {
-        ui.spacing_mut().item_spacing.x = space::M;
-        ui.add(state_icon(torrent.state).image(tint, HEADER_ICON));
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+    header_row(ui, size::LIST_ROW_HEIGHT, |ui| {
+        if let Some(torrent) = torrent {
             ui.add(
                 Label::new(
                     RichText::new(&torrent.name)
@@ -137,44 +117,8 @@ fn header(ui: &mut Ui, torrent: Option<&Torrent>) -> bool {
                 .truncate(),
             )
             .on_hover_text(&torrent.name);
-            ui.add(
-                Label::new(
-                    RichText::new(format!("{} · {}", torrent.state.label(), summary(torrent)))
-                        .font(theme::callout())
-                        .color(palette.secondary),
-                )
-                .truncate(),
-            );
-        });
-    });
-    if torrent.progress < 1.0 {
-        ui.add_space(HEADER_BAR_GAP);
-        progress_bar(ui, "Download progress", Some(fraction(torrent.progress)));
-    }
-    close
-}
-
-fn summary(torrent: &Torrent) -> String {
-    let mut parts = Vec::new();
-    if torrent.progress < 1.0 {
-        parts.push(format!(
-            "{} of {}",
-            format::bytes(torrent.completed),
-            format::bytes(torrent.size)
-        ));
-        if torrent.dlspeed > 0 {
-            parts.push(format::speed(torrent.dlspeed));
         }
-        if let Some(eta) = torrent.eta {
-            parts.push(format!("{} left", format::eta(eta)));
-        }
-    } else {
-        parts.push(format::bytes(torrent.size));
-        if torrent.upspeed > 0 {
-            parts.push(format!("{} up", format::speed(torrent.upspeed)));
-        }
-    }
-    parts.join(" · ")
+    })
 }
 
 fn sidebar(ui: &mut Ui, torrent: &Torrent, tab: DetailTab) -> Vec<Action> {
@@ -259,11 +203,10 @@ fn body(
         return actions;
     };
     match tab {
-        DetailTab::General => general(ui, torrent, data),
+        DetailTab::General => general(ui, vm, torrent, data, &mut actions),
         DetailTab::Files => files(ui, torrent, data, &mut actions),
         DetailTab::Trackers => trackers(ui, data),
         DetailTab::Peers => peers(ui, data),
-        DetailTab::Options => options(ui, vm, torrent, &mut actions),
     }
     actions
 }
@@ -384,7 +327,13 @@ fn more_id() -> egui::Id {
     egui::Id::new("seedfast-detail-more")
 }
 
-fn general(ui: &mut Ui, torrent: &Torrent, data: Option<&DetailData>) {
+fn general(
+    ui: &mut Ui,
+    vm: &ViewModel,
+    torrent: &Torrent,
+    data: Option<&DetailData>,
+    actions: &mut Vec<Action>,
+) {
     let palette = theme::palette(ui.ctx());
     let incomplete = torrent.progress < 1.0;
     let more = ui
@@ -422,9 +371,32 @@ fn general(ui: &mut Ui, torrent: &Torrent, data: Option<&DetailData>) {
                 }
             }
             card(ui, |card| {
-                card.text("Category", none_if_empty(&torrent.category));
-                card.text("Tags", none_if_empty(&torrent.tags.join(", ")));
-                card.text("Save path", &torrent.save_path.display().to_string());
+                card.row("Status", |ui| status(ui, torrent, &palette));
+                card.row("Category", |ui| {
+                    category_combo(ui, vm, torrent, actions);
+                });
+                card.row("Tags", |ui| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    let known = vm.snapshot.as_deref().map(|all| all.tags.as_slice());
+                    let known = known.unwrap_or_default();
+                    if let Some(change) = tag_editor::show(ui, "detail-tags", &torrent.tags, known)
+                    {
+                        actions.push(Action::Op(tag_op(&torrent.hash, change)));
+                    }
+                });
+                card.row("Save path", |ui| {
+                    if secondary_button(ui, "Move\u{2026}").clicked() {
+                        actions.push(Action::PickFolder(FolderPurpose::Move(vec![
+                            torrent.hash.clone(),
+                        ])));
+                    }
+                    let path = torrent.save_path.display().to_string();
+                    ui.add(
+                        Label::new(RichText::new(&path).font(theme::body()).color(palette.text))
+                            .truncate(),
+                    )
+                    .on_hover_text(&path);
+                });
                 card.text("Added", &date(torrent.added_on));
             });
             let toggle = ui.add(
@@ -494,44 +466,41 @@ fn more_rows(card: &mut Card<'_>, torrent: &Torrent, data: Option<&DetailData>, 
     });
 }
 
-fn options(ui: &mut Ui, vm: &ViewModel, torrent: &Torrent, actions: &mut Vec<Action>) {
-    let palette = theme::palette(ui.ctx());
-    ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new("Organize")
-                    .font(theme::title3())
-                    .color(palette.text),
+/// The word, then what the list's status cell adds to it: the percent of an
+/// unfinished torrent and the bar of one that is downloading. Laid out from
+/// the right, so the last thing added reads first.
+fn status(ui: &mut Ui, torrent: &Torrent, palette: &Palette) {
+    let state = torrent.state;
+    let errored = state.is_errored();
+    ui.spacing_mut().item_spacing.x = space::S;
+    if torrent.progress < 1.0 && !errored {
+        let part = fraction(torrent.progress);
+        ui.label(
+            RichText::new(format!("{:.0}%", (part * 100.0).floor()))
+                .font(theme::body())
+                .color(palette.secondary),
+        );
+        if state.status() == Status::Downloading {
+            ui.allocate_ui_with_layout(
+                Vec2::new(STATUS_BAR, CARD_ROW),
+                Layout::left_to_right(Align::Center),
+                |ui| progress_bar(ui, "Download progress", Some(part)),
             );
-            card(ui, |card| {
-                card.row("Category", |ui| {
-                    category_combo(ui, vm, torrent, actions);
-                });
-                card.row("Tags", |ui| {
-                    ui.spacing_mut().item_spacing.x = space::XS;
-                    let known = vm.snapshot.as_deref().map(|all| all.tags.as_slice());
-                    let known = known.unwrap_or_default();
-                    if let Some(change) = tag_editor::show(ui, "detail-tags", &torrent.tags, known)
-                    {
-                        actions.push(Action::Op(tag_op(&torrent.hash, change)));
-                    }
-                });
-                card.row("Save path", |ui| {
-                    if secondary_button(ui, "Move Data…").clicked() {
-                        actions.push(Action::PickFolder(FolderPurpose::Move(vec![
-                            torrent.hash.clone(),
-                        ])));
-                    }
-                    let path = torrent.save_path.display().to_string();
-                    ui.add(
-                        Label::new(RichText::new(&path).font(theme::body()).color(palette.text))
-                            .truncate(),
-                    )
-                    .on_hover_text(&path);
-                });
-            });
-        });
+        }
+    }
+    let color = if errored {
+        palette.danger
+    } else {
+        palette.text
+    };
+    let word = ui.label(
+        RichText::new(state.label())
+            .font(theme::body())
+            .color(color),
+    );
+    if state.detail() != state.label() {
+        word.on_hover_text(state.detail());
+    }
 }
 
 fn tag_op(hash: &str, change: TagChange) -> Op {
@@ -687,19 +656,12 @@ fn files(ui: &mut Ui, torrent: &Torrent, data: Option<&DetailData>, actions: &mu
     }
     let options = file_tree::Options {
         verb: "Download",
-        progress: true,
+        progress: torrent.progress < 1.0,
         wanted: &|file: &FileEntry| file.wanted,
         keep_one: true,
         row_height: ROW_HEIGHT,
     };
-    let change = file_tree::show(
-        ui,
-        "detail-files",
-        &torrent.hash,
-        &torrent.name,
-        &data.files,
-        &options,
-    );
+    let change = file_tree::show(ui, "detail-files", &torrent.hash, &data.files, &options);
     if let Some(change) = change {
         actions.push(Action::Op(Op::SetOnlyFiles {
             hash: torrent.hash.clone(),
@@ -814,10 +776,6 @@ fn peer_cells(ui: &mut Ui, widths: [f32; 4], palette: &Palette, header: bool, te
 #[allow(clippy::cast_possible_truncation)] // a fraction within 0..=1
 fn fraction(progress: f64) -> f32 {
     progress.clamp(0.0, 1.0) as f32
-}
-
-fn none_if_empty(text: &str) -> &str {
-    if text.is_empty() { "None" } else { text }
 }
 
 fn date(at: Timestamp) -> String {

@@ -38,7 +38,7 @@ flatpak run io.github.raphael_soares.seedfast
 
 ## Follow the desktop colors
 
-seedfast is light or dark as the desktop asks. With the Noctalia shell it can take the whole palette: [`contrib/noctalia/seedfast`](contrib/noctalia/seedfast) has a template that writes `~/.config/seedfast/themes/noctalia.json` and tells the running app to reload it, so the window changes with the desktop. Until the Noctalia community catalog carries it, copy the folder into your Noctalia templates and register it as a user template.
+seedfast is light or dark as the desktop asks, and **Settings > Appearance** can hold it to one of the two. With the Noctalia shell it can take the whole palette: [`contrib/noctalia/seedfast`](contrib/noctalia/seedfast) has a template that writes `~/.config/seedfast/themes/noctalia.json` and tells the running app to reload it, so the window changes with the desktop. seedfast uses that file as soon as it exists, and lists any other palette file in that folder under **Theme** by its name. Until the Noctalia community catalog carries it, copy the folder into your Noctalia templates and register it as a user template.
 
 ## Use
 
@@ -49,6 +49,7 @@ Select rows and press Space to stop or resume them, Delete to remove them and En
 Settings has these panes:
 
 - **General**: the download folder and the categories, each with an optional folder. **Torrent copies** saves the `.torrent` of everything you add to a folder, and **Skip files named** leaves files such as `*.scr` out of new downloads.
+- **Appearance**: the theme. System follows the desktop's light or dark setting, and each palette file in `~/.config/seedfast/themes` is listed by name.
 - **Connection**: the listen port, DHT, UPnP and local peer discovery. A change to these restarts the engine. **Tracker list** takes a web address and adds its trackers to new public torrents; seedfast fetches it once a day.
 - **Speed**: download and upload limits, and an alternative pair you can switch on.
 - **Seeding**: the share ratio and seeding time goals.
