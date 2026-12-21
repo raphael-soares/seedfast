@@ -3,7 +3,7 @@
 //! [`Event`]s.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -34,7 +34,6 @@ use crate::ui::FolderPurpose;
 
 const SNAPSHOT_VISIBLE: Duration = Duration::from_secs(1);
 const SNAPSHOT_HIDDEN: Duration = Duration::from_secs(5);
-const FREE_SPACE_EVERY: Duration = Duration::from_secs(10);
 const TICK: Duration = Duration::from_secs(1);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const WORKER_STOPPED: &str = "seedfast's background worker stopped. Restart seedfast.";
@@ -323,8 +322,6 @@ struct Worker {
     api: Option<tokio::task::JoinHandle<()>>,
     secrets: Arc<dyn Secrets>,
     last_snapshot: Option<Instant>,
-    /// When the download folder's disk was last asked, and its answer.
-    free_space: Option<(Instant, Option<u64>)>,
     /// What the control socket hands requests to.
     host: HostSender<HostRequest>,
 }
@@ -351,7 +348,6 @@ impl Worker {
             api: None,
             secrets: Arc::from(secrets),
             last_snapshot: None,
-            free_space: None,
         }
     }
 
@@ -376,7 +372,6 @@ impl Worker {
                 ));
                 self.engine = Some(engine);
                 self.last_snapshot = None;
-                self.free_space = None;
                 self.emitter.send(Event::Running(config.clone()));
                 self.find_import_source();
             }
@@ -503,20 +498,6 @@ impl Worker {
         }
     }
 
-    /// Asks the disk at most every `FREE_SPACE_EVERY`: the snapshot is built
-    /// every second and the answer barely moves.
-    async fn free_space(&mut self, dir: &Path) -> Option<u64> {
-        if let Some((asked, free)) = self.free_space
-            && asked.elapsed() < FREE_SPACE_EVERY
-        {
-            return free;
-        }
-        let dir = dir.to_owned();
-        let free = blocking(move || disk::free_space(&dir)).await.flatten();
-        self.free_space = Some((Instant::now(), free));
-        free
-    }
-
     fn find_import_source(&self) {
         let emitter = self.emitter.clone();
         let home = self.paths.home.clone();
@@ -618,7 +599,6 @@ impl Worker {
         snapshot.tags = current.tags;
         snapshot.category_folders = folders;
         snapshot.default_dir = engine.default_dir().to_path_buf();
-        snapshot.free_space = self.free_space(&snapshot.default_dir).await;
         self.emitter.send(Event::Snapshot(Arc::new(snapshot)));
         if let Some(hash) = detail_target(self.visible, self.detail.as_deref()) {
             self.emitter
@@ -1164,21 +1144,6 @@ mod tests {
             ),
             "{seen:?}"
         );
-        worker.stop_engine().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_snapshot_says_how_much_room_the_download_folder_has() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut worker, events) = started(dir.path()).await;
-
-        worker.tick().await;
-
-        let free = events.try_iter().find_map(|event| match event {
-            Event::Snapshot(snapshot) => Some(snapshot.free_space),
-            _ => None,
-        });
-        assert!(free.flatten().is_some_and(|free| free > 0), "{free:?}");
         worker.stop_engine().await;
     }
 

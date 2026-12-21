@@ -10,15 +10,11 @@ pub struct Snapshot {
     pub torrents: Vec<Torrent>,
     pub categories: Vec<CategoryNode>,
     pub tags: Vec<String>,
-    /// Tracker hosts and how many torrents use each.
-    pub trackers: Vec<(String, usize)>,
     pub server: ServerState,
     /// Every category the engine knows and its own folder, if any.
     pub category_folders: Vec<(String, Option<PathBuf>)>,
     /// Where a torrent without a category folder goes.
     pub default_dir: PathBuf,
-    /// Bytes left on the disk that holds `default_dir`.
-    pub free_space: Option<u64>,
 }
 
 impl Snapshot {
@@ -31,12 +27,10 @@ impl Snapshot {
         Self {
             categories: model::categories(known_categories, &torrents),
             tags: model::tags(&torrents),
-            trackers: model::trackers(&torrents),
             torrents,
             server,
             category_folders: Vec::new(),
             default_dir: PathBuf::new(),
-            free_space: None,
         }
     }
 

@@ -16,7 +16,7 @@
 ## What you get
 
 - **Nothing to set up.** The BitTorrent engine runs inside the app. The first launch downloads to your Downloads folder with DHT, UPnP and a random listen port already on.
-- **The everyday view first.** A sidebar with states and categories, a sortable list with the columns you choose, and the total speeds at the foot of the sidebar. Tags stay folded until you open them. Drag a torrent onto a category to move it, or between rows to put the list in your own order.
+- **The everyday view first.** A sidebar with states and categories, a sortable list with the columns you choose. Tags stay folded until you open them. Drag a torrent onto a category to move it, or between rows to put the list in your own order.
 - **Detail when you need it.** Open a torrent for its general facts, its files (tick the ones to download, with progress), its trackers and its connected peers.
 - **Magnets and files.** Paste a magnet or drop a `.torrent` on the window. One dialog has the category, the folder with the room left on its disk, the tags and the files as a tree, so you can leave some out before anything downloads. seedfast also registers as the handler for `magnet:` links and `.torrent` files.
 - **Quiet in the background.** Closing the window keeps seeding from the tray; **Quit** stops the engine. Notifications cover a finished download, a download with no progress for a while (30 minutes by default) and a torrent that stops on an error, each once.
