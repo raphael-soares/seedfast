@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/raphael-soares/seedfast/compare/v0.3.2...v0.4.0) (2026-12-21)
+
+
+### Features
+
+* **ui:** a list that fits the window, with one-word statuses and a plain header ([#13](https://github.com/raphael-soares/seedfast/issues/13)) ([085c233](https://github.com/raphael-soares/seedfast/commit/085c233a5e28f8455f2075723de2af6e36972cbb))
+
 ## [0.3.2](https://github.com/raphael-soares/seedfast/compare/v0.3.1...v0.3.2) (2026-12-21)
 
 
