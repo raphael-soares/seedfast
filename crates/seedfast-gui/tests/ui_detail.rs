@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use common::{Frame, harness, torrent, view_model};
@@ -9,7 +10,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use seedfast_core::engine::{FileEntry, Peer};
-use seedfast_core::model::State;
+use seedfast_core::model::{State, Torrent};
 use seedfast_gui::backend::Op;
 use seedfast_gui::snapshot::DetailData;
 use seedfast_gui::ui::detail::{downsample, show};
@@ -444,6 +445,74 @@ fn move_data_asks_for_a_folder_for_this_torrent() {
     assert_eq!(
         harness.state().actions,
         [Action::PickFolder(FolderPurpose::Move(vec![HASH.into()]))]
+    );
+}
+
+fn with_tags(own: &[&str], elsewhere: &[&str]) -> Harness<'static, Frame> {
+    let tagged = |hash: &str, tags: &[&str]| Torrent {
+        tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        ..torrent(hash, "Ubuntu", State::Downloading)
+    };
+    let vm = view_model(vec![tagged(HASH, own), tagged("bbbb", elsewhere)], &[]);
+    show_detail(vm, HASH, DetailTab::Options, None)
+}
+
+fn tag_set(tag: &str) -> BTreeSet<String> {
+    BTreeSet::from([tag.to_owned()])
+}
+
+#[test]
+fn the_x_on_a_tag_takes_it_off_this_torrent() {
+    let mut harness = with_tags(&["library", "stalled"], &[]);
+
+    click(&mut harness, "Remove stalled");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::RemoveTags {
+            hashes: vec![HASH.into()],
+            tags: tag_set("stalled"),
+        })]
+    );
+}
+
+#[test]
+fn the_plus_offers_the_tags_in_use_that_this_torrent_lacks() {
+    let mut harness = with_tags(&["library"], &["library", "stalled"]);
+
+    click(&mut harness, "Add Tag");
+
+    assert!(harness.query_by_label("Add library").is_none());
+
+    click(&mut harness, "Add stalled");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::AddTags {
+            hashes: vec![HASH.into()],
+            tags: tag_set("stalled"),
+        })]
+    );
+}
+
+#[test]
+fn a_new_tag_is_typed_and_added_with_enter() {
+    let mut harness = with_tags(&[], &[]);
+
+    click(&mut harness, "Add Tag");
+    let field = harness.get_by_role_and_label(Role::TextInput, "New tag");
+    field.click();
+    field.type_text("to watch");
+    harness.run_steps(5);
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::AddTags {
+            hashes: vec![HASH.into()],
+            tags: tag_set("to watch"),
+        })]
     );
 }
 

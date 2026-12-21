@@ -27,7 +27,7 @@ pub use button::{
     ButtonKind, button_width, button_with_icon, destructive_button, primary_button,
     secondary_button,
 };
-pub use chip::chip;
+pub use chip::{chip, removable_chip};
 pub use dialog::{DialogFrame, dialog, dialog_with_header, header_row};
 pub use empty_state::{EmptyState, EmptyStateChoice, empty_state, empty_state_with};
 pub use icon_button::icon_button;

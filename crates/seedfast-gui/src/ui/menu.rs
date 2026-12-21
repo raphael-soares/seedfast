@@ -1,6 +1,6 @@
 //! Popup menus: the rows they share and the window's own menu.
 
-use egui::{Frame, Margin, Sense, Ui, Vec2};
+use egui::{Frame, Margin, PopupCloseBehavior, Sense, Ui, Vec2};
 
 use super::Action;
 use super::widgets::icon_button;
@@ -26,15 +26,24 @@ pub enum Tone {
 
 /// The popup that opens from `button`, with `rows` inside.
 pub fn popup(button: &egui::Response, palette: &Palette, rows: impl FnOnce(&mut Ui)) {
+    opened_by(button, palette).show(rows);
+}
+
+/// Like [`popup`], open until a click lands outside it: for rows with a
+/// field among them, which a click must not close.
+pub fn popup_with_field(button: &egui::Response, palette: &Palette, rows: impl FnOnce(&mut Ui)) {
+    opened_by(button, palette)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(rows);
+}
+
+fn opened_by<'a>(button: &'a egui::Response, palette: &Palette) -> egui::Popup<'a> {
     let frame = Frame::new()
         .fill(palette.overlay)
         .stroke(egui::Stroke::new(1.0, palette.outline))
         .corner_radius(radius::CARD)
         .inner_margin(Margin::same(6));
-    egui::Popup::menu(button)
-        .width(MENU_WIDTH)
-        .frame(frame)
-        .show(rows);
+    egui::Popup::menu(button).width(MENU_WIDTH).frame(frame)
 }
 
 /// One row; true when it was clicked.

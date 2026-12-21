@@ -1,6 +1,8 @@
 //! One torrent in full, as a modal: facts, files, trackers, peers and where
 //! the data lives.
 
+use std::collections::BTreeSet;
+
 use egui::{
     Align, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
 };
@@ -11,6 +13,7 @@ use seedfast_core::model::{CategoryNode, Torrent};
 
 use super::file_tree;
 use super::format;
+use super::tag_editor::{self, TagChange};
 use super::widgets::{
     DialogFrame, SidebarRow, dialog_with_header, empty_state, header_row, inline_error, list_row,
     progress_bar, row_cell, secondary_button, sidebar_row,
@@ -505,7 +508,15 @@ fn options(ui: &mut Ui, vm: &ViewModel, torrent: &Torrent, actions: &mut Vec<Act
                 card.row("Category", |ui| {
                     category_combo(ui, vm, torrent, actions);
                 });
-                card.text("Tags", none_if_empty(&torrent.tags.join(", ")));
+                card.row("Tags", |ui| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    let known = vm.snapshot.as_deref().map(|all| all.tags.as_slice());
+                    let known = known.unwrap_or_default();
+                    if let Some(change) = tag_editor::show(ui, "detail-tags", &torrent.tags, known)
+                    {
+                        actions.push(Action::Op(tag_op(&torrent.hash, change)));
+                    }
+                });
                 card.row("Save path", |ui| {
                     if secondary_button(ui, "Move Data…").clicked() {
                         actions.push(Action::PickFolder(FolderPurpose::Move(vec![
@@ -521,6 +532,20 @@ fn options(ui: &mut Ui, vm: &ViewModel, torrent: &Torrent, actions: &mut Vec<Act
                 });
             });
         });
+}
+
+fn tag_op(hash: &str, change: TagChange) -> Op {
+    let hashes = vec![hash.to_owned()];
+    match change {
+        TagChange::Add(tag) => Op::AddTags {
+            hashes,
+            tags: BTreeSet::from([tag]),
+        },
+        TagChange::Remove(tag) => Op::RemoveTags {
+            hashes,
+            tags: BTreeSet::from([tag]),
+        },
+    }
 }
 
 fn category_combo(ui: &mut Ui, vm: &ViewModel, torrent: &Torrent, actions: &mut Vec<Action>) {

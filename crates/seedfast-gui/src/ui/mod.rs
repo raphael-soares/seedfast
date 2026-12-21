@@ -11,6 +11,7 @@ pub mod log;
 pub mod menu;
 pub mod settings;
 pub mod sidebar;
+pub mod tag_editor;
 pub mod toast;
 pub mod toolbar;
 pub mod widgets;

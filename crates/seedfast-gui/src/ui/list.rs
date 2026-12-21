@@ -15,9 +15,8 @@ use seedfast_core::model::{CategoryNode, Filter, Torrent};
 
 use super::format;
 use super::menu::{self, Tone};
-use super::widgets::{
-    EmptyState, EmptyStateChoice, empty_state, empty_state_with, inline_field, progress_bar,
-};
+use super::tag_editor;
+use super::widgets::{EmptyState, EmptyStateChoice, empty_state, empty_state_with, progress_bar};
 use super::{Action, DraggedTorrents, FolderPurpose, ImportView, QBITTORRENT_OPEN, ViewModel};
 use crate::backend::Op;
 use crate::gui_state::{Column, Sort};
@@ -31,7 +30,6 @@ const PERCENT_WIDTH: f32 = 36.0;
 const BAR_WIDTH: f32 = 72.0;
 const STATE_ICON: f32 = 14.0;
 const MENU_WIDTH: f32 = 220.0;
-const NEW_TAG_WIDTH: f32 = 180.0;
 const ARROW: f32 = 12.0;
 
 pub const EMPTY_TITLE: &str = "No torrents";
@@ -871,22 +869,11 @@ impl RowMenu<'_, '_> {
             self.ui.separator();
         }
         let id = Id::new("seedfast-row-menu-new-tag");
-        let mut entry = self
-            .ui
-            .data(|data| data.get_temp::<String>(id))
-            .unwrap_or_default();
-        let field = inline_field(self.ui, "New tag", &mut entry, "New tag…", NEW_TAG_WIDTH);
-        let submitted =
-            field.lost_focus() && self.ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let tag = entry.trim().to_owned();
-        if submitted && !tag.is_empty() {
-            self.ui.data_mut(|data| data.remove::<String>(id));
+        if let Some(tag) = tag_editor::new_tag(self.ui, id) {
             self.done(Action::Op(Op::AddTags {
                 hashes: self.hashes.clone(),
                 tags: BTreeSet::from([tag]),
             }));
-        } else {
-            self.ui.data_mut(|data| data.insert_temp(id, entry));
         }
     }
 }
