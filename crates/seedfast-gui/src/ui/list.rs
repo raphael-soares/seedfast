@@ -11,7 +11,7 @@ use egui_extras::{Column as TableColumn, TableBuilder};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use seedfast_core::import::Source;
-use seedfast_core::model::{CategoryNode, Filter, Torrent};
+use seedfast_core::model::{CategoryNode, Filter, Status, Torrent};
 
 use super::format;
 use super::menu::{self, Tone};
@@ -570,27 +570,40 @@ fn progress_cell(ui: &mut Ui, t: &Torrent, palette: &Palette) {
     });
 }
 
-/// The state in words once the data is whole or something is wrong, the
-/// bar and the percent until then.
+/// The word, with the precise phrase on hover. A download that is moving
+/// shows the bar in place of the word; any unfinished one adds the percent.
 #[allow(clippy::cast_possible_truncation)] // a fraction of one
 fn status_cell(ui: &mut Ui, t: &Torrent, palette: &Palette) {
-    if t.state.is_errored() {
-        text(ui, t.state.label(), palette.danger);
-    } else if t.progress < 1.0 {
-        let fraction = t.progress.clamp(0.0, 1.0);
-        ui.spacing_mut().item_spacing.x = space::S;
+    let word = t.state.label();
+    let errored = t.state.is_errored();
+    let unfinished = t.progress < 1.0 && !errored;
+    let fraction = t.progress.clamp(0.0, 1.0);
+    ui.spacing_mut().item_spacing.x = space::S;
+    let shown = if unfinished && t.state.status() == Status::Downloading {
         ui.allocate_ui_with_layout(
             Vec2::new(BAR_WIDTH, ui.available_height()),
             Layout::left_to_right(Align::Center),
-            |ui| progress_bar(ui, t.state.label(), Some(fraction as f32)),
-        );
+            |ui| progress_bar(ui, word, Some(fraction as f32)),
+        )
+        .inner
+    } else {
+        let color = if errored {
+            palette.danger
+        } else {
+            palette.secondary
+        };
+        text(ui, word, color)
+    };
+    let detail = t.state.detail();
+    if detail != word {
+        shown.on_hover_text(detail);
+    }
+    if unfinished {
         text(
             ui,
             &format!("{:.0}%", (fraction * 100.0).floor()),
             palette.secondary,
         );
-    } else {
-        text(ui, t.state.label(), palette.secondary);
     }
 }
 

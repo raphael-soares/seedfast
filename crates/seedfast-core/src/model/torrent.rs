@@ -121,16 +121,40 @@ impl State {
         matches!(self, Self::Error | Self::MissingFiles | Self::Unknown)
     }
 
-    /// The words the list shows.
+    #[must_use]
+    pub fn status(self) -> Status {
+        match self {
+            Self::Downloading
+            | Self::ForcedDl
+            | Self::MetaDl
+            | Self::ForcedMetaDl
+            | Self::Allocating => Status::Downloading,
+            Self::Uploading | Self::ForcedUp | Self::StalledUp | Self::QueuedUp => Status::Seeding,
+            Self::StalledDl | Self::QueuedDl => Status::Stalled,
+            Self::StoppedDl | Self::StoppedUp => Status::Stopped,
+            Self::CheckingDl | Self::CheckingUp | Self::CheckingResumeData | Self::Moving => {
+                Status::Checking
+            }
+            Self::Error | Self::MissingFiles | Self::Unknown => Status::Error,
+        }
+    }
+
+    /// The word the list shows.
     #[must_use]
     pub fn label(self) -> &'static str {
+        self.status().label()
+    }
+
+    /// What exactly the engine is doing, for a tooltip.
+    #[must_use]
+    pub fn detail(self) -> &'static str {
         match self {
             Self::Error => "Error",
             Self::MissingFiles => "Missing files",
             Self::Uploading | Self::ForcedUp => "Seeding",
-            Self::StoppedUp => "Completed",
+            Self::StoppedUp => "Completed and stopped",
             Self::QueuedUp => "Queued to seed",
-            Self::StalledUp => "Seeding, idle",
+            Self::StalledUp => "Seeding with no peers downloading",
             Self::CheckingUp | Self::CheckingDl => "Checking",
             Self::Allocating => "Allocating",
             Self::Downloading | Self::ForcedDl => "Downloading",
@@ -141,6 +165,31 @@ impl State {
             Self::CheckingResumeData => "Checking resume data",
             Self::Moving => "Moving",
             Self::Unknown => "Unknown",
+        }
+    }
+}
+
+/// The six things a state reads as in the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Downloading,
+    Seeding,
+    Stalled,
+    Stopped,
+    Checking,
+    Error,
+}
+
+impl Status {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Downloading => "Downloading",
+            Self::Seeding => "Seeding",
+            Self::Stalled => "Stalled",
+            Self::Stopped => "Stopped",
+            Self::Checking => "Checking",
+            Self::Error => "Error",
         }
     }
 }
@@ -231,4 +280,63 @@ pub struct ServerState {
     pub dl_rate_limit: Option<u64>,
     pub up_rate_limit: Option<u64>,
     pub use_alt_speed_limits: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every_state() -> impl Iterator<Item = State> {
+        NAMES
+            .iter()
+            .map(|(state, _)| *state)
+            .chain([State::Unknown])
+    }
+
+    #[test]
+    fn every_state_reads_as_one_of_six_words() {
+        const WORDS: [&str; 6] = [
+            "Downloading",
+            "Seeding",
+            "Stalled",
+            "Stopped",
+            "Checking",
+            "Error",
+        ];
+
+        for state in every_state() {
+            assert!(WORDS.contains(&state.label()), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn the_words_group_the_states() {
+        let grouped = [
+            (State::StalledUp, "Seeding"),
+            (State::QueuedUp, "Seeding"),
+            (State::StoppedUp, "Stopped"),
+            (State::MetaDl, "Downloading"),
+            (State::Allocating, "Downloading"),
+            (State::QueuedDl, "Stalled"),
+            (State::Moving, "Checking"),
+            (State::CheckingResumeData, "Checking"),
+            (State::MissingFiles, "Error"),
+            (State::Unknown, "Error"),
+        ];
+
+        for (state, word) in grouped {
+            assert_eq!(state.label(), word, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn the_precise_phrase_has_no_comma() {
+        for state in every_state() {
+            assert!(!state.detail().contains(','), "{state:?}");
+        }
+        assert_eq!(
+            State::StalledUp.detail(),
+            "Seeding with no peers downloading"
+        );
+    }
 }

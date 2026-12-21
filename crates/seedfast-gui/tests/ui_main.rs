@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use common::{Frame, harness, qbittorrent, torrent, view_model};
 use egui::Modifiers;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use seedfast_core::model::{Filter, State, StateFilter, Torrent};
@@ -164,6 +165,33 @@ fn uncategorized_shows_only_while_a_torrent_has_no_category() {
     ));
     harness.run();
     assert!(harness.query_by_label("Uncategorized").is_none());
+}
+
+#[test]
+fn a_torrent_seeding_with_nobody_downloading_reads_seeding() {
+    let mut harness = list(view_model(
+        vec![torrent("aa", "Alpha", State::StalledUp)],
+        &[],
+    ));
+
+    harness.run();
+
+    harness.get_by_label("Seeding");
+    assert!(harness.query_by_label("Seeding, idle").is_none());
+}
+
+#[test]
+fn a_download_that_is_not_moving_says_so_in_place_of_the_bar() {
+    let mut harness = list(view_model(
+        vec![torrent("aa", "Alpha", State::StalledDl)],
+        &[],
+    ));
+
+    harness.run();
+
+    harness.get_by_role_and_label(Role::Label, "Stalled");
+    harness.get_by_label("40%");
+    assert!(harness.query_by_role(Role::ProgressIndicator).is_none());
 }
 
 #[test]

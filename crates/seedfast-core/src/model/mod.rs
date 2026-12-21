@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 pub use category::CategoryNode;
 pub use filter::{Filter, StateFilter};
-pub use torrent::{ServerState, State, Torrent, Transfer};
+pub use torrent::{ServerState, State, Status, Torrent, Transfer};
 
 /// The category tree with torrent counts: the categories the store knows
 /// plus any a torrent uses.
