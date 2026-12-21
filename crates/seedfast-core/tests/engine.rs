@@ -495,3 +495,58 @@ async fn delete_saves_what_it_removed_before_failing_on_a_later_hash() {
     assert!(stored(&node).pending.is_empty());
     engine.stop().await.unwrap();
 }
+
+fn long_ago() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000)
+}
+
+fn age(root: &Path) {
+    for name in ["one.bin", "two.bin"] {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("album").join(name))
+            .unwrap()
+            .set_modified(long_ago())
+            .unwrap();
+    }
+}
+
+fn modified(root: &Path) -> Vec<std::time::SystemTime> {
+    ["one.bin", "two.bin"]
+        .iter()
+        .map(|name| {
+            std::fs::metadata(root.join("album").join(name))
+                .unwrap()
+                .modified()
+                .unwrap()
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adding_over_complete_files_keeps_their_modification_time() {
+    let mut node = node();
+    let root = node.paths.home.join("seed");
+    let bytes = payload(&root).await;
+    age(&root);
+    let engine = node.first_start().await;
+
+    let hash = engine.add(request(&bytes, &root)).await.unwrap();
+    until(&engine, &hash, seeding).await;
+
+    assert_eq!(modified(&root), [long_ago(), long_ago()]);
+    engine.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_the_modification_time_of_the_files() {
+    let (node, engine, _, hash, root) = seeder().await;
+    engine.stop().await.unwrap();
+    age(&root);
+
+    let engine = node.start().await;
+    until(&engine, &hash, seeding).await;
+
+    assert_eq!(modified(&root), [long_ago(), long_ago()]);
+    engine.stop().await.unwrap();
+}

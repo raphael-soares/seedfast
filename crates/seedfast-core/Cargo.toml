@@ -13,6 +13,7 @@ getrandom.workspace = true
 hex.workspace = true
 jiff.workspace = true
 librqbit.workspace = true
+librqbit-core.workspace = true
 log.workspace = true
 oo7.workspace = true
 reqwest.workspace = true
