@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/raphael-soares/seedfast/compare/v0.4.0...v0.5.0) (2026-12-21)
+
+
+### Features
+
+* **ui:** fold a torrent's options into General and add a theme choice ([#14](https://github.com/raphael-soares/seedfast/issues/14)) ([00a355e](https://github.com/raphael-soares/seedfast/commit/00a355e82e30524f522e63ffe71613b070fe5034))
+
 ## [0.4.0](https://github.com/raphael-soares/seedfast/compare/v0.3.2...v0.4.0) (2026-12-21)
 
 
