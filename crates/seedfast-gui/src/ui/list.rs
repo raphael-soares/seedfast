@@ -856,14 +856,15 @@ impl RowMenu<'_, '_> {
         self.back();
         for tag in &snapshot.tags {
             let on_all = self.torrents.iter().all(|t| t.tags.contains(tag));
-            let tags = BTreeSet::from([tag.clone()]);
-            let hashes = self.hashes.clone();
-            if on_all {
-                if self.item(Icon::X, &format!("Remove {tag}"), Tone::Normal) {
-                    self.done(Action::Op(Op::RemoveTags { hashes, tags }));
-                }
-            } else if self.item(Icon::Tag, &format!("Add {tag}"), Tone::Normal) {
-                self.done(Action::Op(Op::AddTags { hashes, tags }));
+            let icon = if on_all { Icon::Check } else { Icon::Tag };
+            if self.item(icon, tag, Tone::Normal) {
+                let hashes = self.hashes.clone();
+                let tags = BTreeSet::from([tag.clone()]);
+                self.done(Action::Op(if on_all {
+                    Op::RemoveTags { hashes, tags }
+                } else {
+                    Op::AddTags { hashes, tags }
+                }));
             }
         }
         if !snapshot.tags.is_empty() {

@@ -73,8 +73,12 @@ fn edit_box(
     width: f32,
 ) -> egui::Response {
     let palette = palette_of(ui);
+    // The stroke is in the frame before `begin` so that it is laid out:
+    // added later it lands a pixel outside the frame's space, and a popup
+    // sized by its content then grows by that pixel every frame.
     let mut frame = egui::Frame::new()
         .fill(palette.surface)
+        .stroke(egui::Stroke::new(1.0, palette.outline))
         .corner_radius(radius::CONTROL)
         .inner_margin(egui::Margin::symmetric(PADDING, 0))
         .begin(ui);
@@ -87,12 +91,9 @@ fn edit_box(
             .vertical_align(egui::Align::Center)
             .desired_width(width),
     );
-    let stroke = if response.has_focus() {
-        palette.accent
-    } else {
-        palette.outline
-    };
-    frame.frame.stroke = egui::Stroke::new(1.0, stroke);
+    if response.has_focus() {
+        frame.frame.stroke.color = palette.accent;
+    }
     frame.end(ui);
     response
 }

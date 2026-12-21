@@ -855,23 +855,54 @@ fn the_row_menu_sets_a_category_from_the_known_ones() {
     );
 }
 
-#[test]
-fn the_row_menu_adds_a_known_tag_and_removes_one_the_row_has() {
-    let tagged = Torrent {
-        tags: vec!["keep".into()],
-        ..torrent("aa", "Alpha", State::Downloading)
-    };
-    let other = Torrent {
-        tags: vec!["new".into()],
-        ..torrent("bb", "Bravo", State::Downloading)
-    };
-    let mut harness = list(view_model(vec![tagged, other], &[]));
-
+/// Alpha has "keep", Bravo has "new"; the menu is open on Alpha's tag page.
+fn tag_page() -> Harness<'static, Frame> {
+    let mut harness = list(view_model(
+        vec![tagged("aa", "Alpha", "keep"), tagged("bb", "Bravo", "new")],
+        &[],
+    ));
     harness.get_by_label("Alpha").click_secondary();
     harness.run();
     harness.get_by_label("Tags…").click();
     harness.run();
-    harness.get_by_label("Remove keep").click();
+    harness
+}
+
+#[test]
+fn the_tag_page_is_as_wide_as_the_menu() {
+    let mut harness = list(three_rows());
+    harness.get_by_label("Alpha").click_secondary();
+    harness.run();
+    harness.get_by_label("Tags…").click();
+    harness.run();
+
+    let back = harness.get_by_label("Back").rect();
+    let field = harness.get_by_label("New tag").rect();
+    assert!(back.width() <= 220.0, "{back:?}");
+    assert!(field.left() > back.left() && field.right() < back.right());
+    assert!(field.width() > back.width() - 24.0, "{field:?} {back:?}");
+}
+
+#[test]
+fn the_tag_page_keeps_its_width_while_it_stays_open() {
+    let mut harness = list(three_rows());
+    harness.get_by_label("Alpha").click_secondary();
+    harness.run();
+    harness.get_by_label("Tags…").click();
+    harness.run();
+    let before = harness.get_by_label("Back").rect().width();
+
+    harness.run_steps(30);
+
+    let after = harness.get_by_label("Back").rect().width();
+    assert!((after - before).abs() < 0.5, "{before} became {after}");
+}
+
+#[test]
+fn the_row_menu_takes_off_a_tag_the_row_has() {
+    let mut harness = tag_page();
+
+    harness.get_by_label("keep").click();
     harness.run();
 
     assert_eq!(
@@ -881,6 +912,24 @@ fn the_row_menu_adds_a_known_tag_and_removes_one_the_row_has() {
             tags: set(&["keep"]),
         }))
     );
+    assert!(harness.query_by_label("Back").is_none());
+}
+
+#[test]
+fn the_row_menu_adds_a_tag_the_row_lacks() {
+    let mut harness = tag_page();
+
+    harness.get_by_label("new").click();
+    harness.run();
+
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&Action::Op(Op::AddTags {
+            hashes: hashes(&["aa"]),
+            tags: set(&["new"]),
+        }))
+    );
+    assert!(harness.query_by_label("Back").is_none());
 }
 
 #[test]
