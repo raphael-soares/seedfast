@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/raphael-soares/seedfast/compare/v0.5.0...v0.5.1) (2026-12-21)
+
+
+### Bug fixes
+
+* **ui:** drop the arrow from sidebar categories and say Error in the filter ([#17](https://github.com/raphael-soares/seedfast/issues/17)) ([fc8cd24](https://github.com/raphael-soares/seedfast/commit/fc8cd2420f1ed11f78b44b31f4f6ac71a2ab9fcb))
+
 ## [0.5.0](https://github.com/raphael-soares/seedfast/compare/v0.4.0...v0.5.0) (2026-12-21)
 
 
