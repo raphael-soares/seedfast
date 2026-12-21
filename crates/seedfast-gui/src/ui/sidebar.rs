@@ -260,6 +260,9 @@ impl Sidebar<'_> {
             Filter::State(state) => Some(state),
             _ => None,
         };
+        if chosen.is_none() && self.count(|t| !StateFilter::Seeding.matches(t)) == 0 {
+            return;
+        }
         let rows: Vec<(StateFilter, usize)> = STATES
             .into_iter()
             .chain(chosen.filter(|state| !STATES.contains(state)))

@@ -211,6 +211,57 @@ fn status_lists_only_the_states_some_torrent_is_in() {
     );
 }
 
+fn all_seeding() -> ViewModel {
+    view_model(
+        vec![
+            torrent("aa", "Alpha", State::Uploading),
+            torrent("bb", "Bravo", State::StalledUp),
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn status_hides_while_every_torrent_seeds() {
+    let mut harness = sidebar(all_seeding());
+
+    harness.run();
+
+    assert!(harness.query_by_label("Status").is_none());
+    assert!(harness.query_by_label("Seeding").is_none());
+}
+
+#[test]
+fn status_stays_while_its_filter_is_the_one_chosen() {
+    let mut vm = all_seeding();
+    vm.filter = Filter::State(StateFilter::Seeding);
+    let mut harness = sidebar(vm);
+
+    harness.run();
+
+    harness.get_by_label("Status");
+    harness.get_by_label("Seeding");
+}
+
+#[test]
+fn status_comes_back_once_a_torrent_stops_seeding() {
+    let mut vm = all_seeding();
+    vm.snapshot = view_model(
+        vec![
+            torrent("aa", "Alpha", State::Uploading),
+            torrent("bb", "Bravo", State::StoppedUp),
+        ],
+        &[],
+    )
+    .snapshot;
+    let mut harness = sidebar(vm);
+
+    harness.run();
+
+    harness.get_by_label("Status");
+    harness.get_by_label("Stopped");
+}
+
 #[test]
 fn tags_wait_folded_until_their_title_is_clicked() {
     let mut harness = sidebar(view_model(vec![tagged("aa", "Alpha", "library")], &[]));
