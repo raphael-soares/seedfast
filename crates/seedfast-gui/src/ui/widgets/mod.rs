@@ -37,7 +37,7 @@ pub use progress_bar::progress_bar;
 pub use segmented::segmented;
 pub use setting_row::setting_row;
 pub use sheet::{PrimaryKind, SheetAction, SheetButtons, sheet, sheet_with_header};
-pub use sidebar_row::{SidebarRow, fold_clicked, sidebar_row};
+pub use sidebar_row::{SidebarRow, sidebar_row};
 pub use status_badge::{BadgeSize, status_badge};
 pub use switch::{switch, toggle};
 pub use text_area::text_area;

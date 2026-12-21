@@ -119,6 +119,22 @@ fn a_category_shows_its_children_once_it_is_clicked() {
 }
 
 #[test]
+fn clicking_the_chosen_category_again_hides_its_children() {
+    let mut vm = library();
+    vm.filter = Filter::Category("Books".into());
+    let mut harness = sidebar(vm);
+    harness.run();
+
+    harness.get_by_label("Books").click();
+    harness.run();
+    harness.get_by_label("Mangas");
+
+    harness.get_by_label("Books").click();
+    harness.run();
+    assert!(harness.query_by_label("Mangas").is_none());
+}
+
+#[test]
 fn the_selected_filter_is_marked_in_the_sidebar() {
     let mut vm = library();
     vm.filter = Filter::Category("Books".into());

@@ -49,7 +49,7 @@ impl StateFilter {
             Self::Stopped => "Stopped",
             Self::Active => "Active",
             Self::Inactive => "Inactive",
-            Self::Errored => "Errored",
+            Self::Errored => "Error",
         }
     }
 
