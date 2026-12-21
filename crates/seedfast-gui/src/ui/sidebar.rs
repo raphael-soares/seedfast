@@ -1,5 +1,5 @@
 //! The filters on the left: status, the category tree and tags, with the
-//! window menu on top and the speeds at the foot.
+//! window menu on top.
 
 use std::collections::BTreeSet;
 
@@ -7,7 +7,7 @@ use egui::{Frame, Id, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use seedfast_core::model::{CategoryNode, Filter, StateFilter, Torrent};
 
 use super::widgets::{SidebarRow, fold_clicked, sidebar_row};
-use super::{Action, DraggedCategory, DraggedTorrents, ViewModel, format, menu};
+use super::{Action, DraggedCategory, DraggedTorrents, ViewModel, menu};
 use crate::backend::Op;
 use crate::gui_state::{SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH};
 use crate::icons::Icon;
@@ -19,7 +19,6 @@ const RESIZE_SLACK: f32 = 1.0;
 const HEADER_HEIGHT: f32 = 48.0;
 const HEADING_HEIGHT: f32 = 26.0;
 const CHEVRON: f32 = 12.0;
-const SPEED_ICON: f32 = 12.0;
 /// How long a drag rests on a closed branch before it opens.
 const SPRING_SECONDS: f64 = 0.6;
 
@@ -29,7 +28,6 @@ pub const UNCATEGORIZED: &str = "Uncategorized";
 pub const STATUS: &str = "Status";
 pub const CATEGORIES: &str = "Categories";
 pub const TAGS: &str = "Tags";
-pub const TRACKERS: &str = "Trackers";
 
 const STATES: [StateFilter; 4] = [
     StateFilter::Downloading,
@@ -54,7 +52,6 @@ pub fn show(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
         let Some(snapshot) = vm.snapshot.as_deref().filter(|_| online) else {
             return;
         };
-        footer(ui, snapshot, &palette);
         egui::CentralPanel::default()
             .frame(Frame::new().inner_margin(Margin {
                 left: 8,
@@ -76,7 +73,6 @@ pub fn show(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
                     sidebar.states(ui);
                     sidebar.categories(ui);
                     sidebar.tags(ui);
-                    sidebar.trackers(ui);
                     let resting = sidebar.spring.take();
                     spring(ui, resting);
                 });
@@ -112,54 +108,6 @@ fn header(ui: &mut Ui, vm: &ViewModel, palette: &Palette, actions: &mut Vec<Acti
                 });
             });
         });
-}
-
-fn footer(ui: &mut Ui, snapshot: &Snapshot, palette: &Palette) {
-    egui::Panel::bottom("seedfast-sidebar-footer")
-        .show_separator_line(true)
-        .frame(Frame::new().inner_margin(Margin::symmetric(16, 10)))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::L;
-                speed(
-                    ui,
-                    palette,
-                    Icon::ArrowDown,
-                    "Download speed",
-                    snapshot.server.dl_info_speed,
-                );
-                speed(
-                    ui,
-                    palette,
-                    Icon::ArrowUp,
-                    "Upload speed",
-                    snapshot.server.up_info_speed,
-                );
-            });
-            if let Some(free) = snapshot.free_space {
-                ui.add_space(space::XS);
-                ui.label(
-                    RichText::new(format::free(free))
-                        .font(theme::subheadline())
-                        .color(palette.dim),
-                )
-                .on_hover_text("Free space on the download folder's disk");
-            }
-        });
-}
-
-fn speed(ui: &mut Ui, palette: &Palette, icon: Icon, hint: &str, bytes_per_second: u64) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = space::XS;
-        ui.add(icon.image(palette.dim, SPEED_ICON));
-        ui.label(
-            RichText::new(format::speed(bytes_per_second))
-                .font(theme::subheadline())
-                .color(palette.secondary),
-        );
-    })
-    .response
-    .on_hover_text(hint);
 }
 
 /// The branch a drag rests on, opened once it has rested long enough.
@@ -490,29 +438,6 @@ impl Sidebar<'_> {
                         tags: BTreeSet::from([tag.clone()]),
                     }));
                 }
-            }
-        }
-    }
-
-    fn trackers(&mut self, ui: &mut Ui) {
-        if self.snapshot.trackers.is_empty() {
-            return;
-        }
-        let inside = matches!(self.vm.filter, Filter::Tracker(_));
-        if !self.section(ui, TRACKERS, false, inside).open {
-            return;
-        }
-        for (host, count) in &self.snapshot.trackers {
-            let filter = Filter::Tracker(host.clone());
-            let row = SidebarRow {
-                icon: Some(Icon::Globe),
-                title: host,
-                selected: self.vm.filter == filter,
-                count: Some(*count),
-                ..SidebarRow::default()
-            };
-            if sidebar_row(ui, &row).clicked() {
-                self.select(filter);
             }
         }
     }

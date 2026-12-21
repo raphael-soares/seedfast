@@ -5,7 +5,7 @@ mod category;
 mod filter;
 mod torrent;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub use category::CategoryNode;
 pub use filter::{Filter, StateFilter};
@@ -42,23 +42,7 @@ pub fn tags(torrents: &[Torrent]) -> Vec<String> {
         .collect()
 }
 
-/// Tracker hosts and how many torrents use each.
-#[must_use]
-pub fn trackers(torrents: &[Torrent]) -> Vec<(String, usize)> {
-    let mut by_host: BTreeMap<&str, usize> = BTreeMap::new();
-    for torrent in torrents {
-        let hosts: BTreeSet<&str> = torrent.trackers.iter().map(String::as_str).collect();
-        for host in hosts {
-            *by_host.entry(host).or_default() += 1;
-        }
-    }
-    by_host
-        .into_iter()
-        .map(|(host, count)| (host.to_owned(), count))
-        .collect()
-}
-
-/// The host of a tracker URL, as the sidebar groups them.
+/// The host of a tracker URL, as the filters match them.
 #[must_use]
 pub fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -99,16 +83,12 @@ mod tests {
     }
 
     #[test]
-    fn trackers_count_each_torrent_once_per_host() {
+    fn tags_are_listed_once_and_sorted() {
         let list = [
             torrent("", &["a"], &["t.example", "t.example"]),
             torrent("", &["b", "a"], &["t.example", "o.example"]),
         ];
 
-        assert_eq!(
-            trackers(&list),
-            [("o.example".to_owned(), 1), ("t.example".to_owned(), 2)]
-        );
         assert_eq!(tags(&list), ["a", "b"]);
     }
 
