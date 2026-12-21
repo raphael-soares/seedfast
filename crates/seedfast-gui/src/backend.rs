@@ -495,7 +495,7 @@ impl Worker {
         tokio::spawn(async move {
             let scanned = blocking(move || import::scan(&folder)).await;
             let result = match scanned {
-                Some(Ok(items)) => Ok(Arc::new(engine.import(items).await)),
+                Some(Ok(items)) => Ok(Arc::new(engine.import(items, Vec::new()).await)),
                 Some(Err(err)) => Err(err.to_string()),
                 None => Err("The import stopped unexpectedly.".to_owned()),
             };

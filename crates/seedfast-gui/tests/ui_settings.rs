@@ -72,6 +72,7 @@ fn import_shows_report_counts() {
         added: vec!["a".into(), "b".into(), "c".into()],
         skipped_known: vec!["d".into(), "e".into()],
         failed: vec![("0123456789abcdef".into(), "No torrent file".into())],
+        ..ImportReport::default()
     };
     let harness = open(SettingsView {
         pane: SettingsPane::Import,

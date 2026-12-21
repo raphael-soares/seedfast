@@ -1,8 +1,9 @@
-//! Bringing torrents over from qBittorrent: [`scan`] reads its `BT_backup`
-//! folder, [`Engine::import`] adds what it found with the category, tags and
-//! counters qBittorrent kept.
+//! Bringing torrents over from qBittorrent: [`detect`] finds its profile,
+//! [`scan`] reads the `BT_backup` folder, [`read_categories`] reads the
+//! categories file, and [`Engine::import`] adds what they found with the
+//! category, tags and counters qBittorrent kept.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -38,6 +39,7 @@ pub struct ImportReport {
     pub skipped_known: Vec<String>,
     /// Hash and the reason it was left out.
     pub failed: Vec<(String, String)>,
+    pub categories_added: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -47,12 +49,115 @@ pub enum ImportError {
 }
 
 impl ImportError {
-    fn io(path: &Path, err: &std::io::Error) -> Self {
+    fn io(path: &Path, err: &dyn std::fmt::Display) -> Self {
         Self::Io {
             path: path.display().to_string(),
             detail: err.to_string(),
         }
     }
+}
+
+/// A qBittorrent profile that can be imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub bt_backup: PathBuf,
+    /// How many `.fastresume` files the folder holds.
+    pub torrents: usize,
+    /// `None` when the folder is not inside a qBittorrent profile, or the
+    /// profile has no categories file.
+    pub categories_file: Option<PathBuf>,
+    pub categories: usize,
+    /// qBittorrent's `lockfile` is there, so it is probably open and still
+    /// writing to the folder.
+    pub running: bool,
+}
+
+impl Source {
+    /// `None` when the folder holds no `.fastresume` file.
+    #[must_use]
+    pub fn at(bt_backup: &Path) -> Option<Self> {
+        let torrents = std::fs::read_dir(bt_backup)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                Path::new(&entry.file_name())
+                    .extension()
+                    .is_some_and(|ext| ext == "fastresume")
+            })
+            .count();
+        if torrents == 0 {
+            return None;
+        }
+        let config = config_dir_of(bt_backup);
+        let categories_file = config
+            .as_ref()
+            .map(|dir| dir.join("categories.json"))
+            .filter(|file| file.is_file());
+        let categories = categories_file
+            .as_deref()
+            .and_then(|file| read_categories(file).ok())
+            .map_or(0, |found| found.len());
+        Some(Self {
+            bt_backup: bt_backup.to_owned(),
+            torrents,
+            categories_file,
+            categories,
+            running: config.is_some_and(|dir| dir.join("lockfile").exists()),
+        })
+    }
+}
+
+/// The system install first, then the Flatpak; the first one holding
+/// torrents.
+#[must_use]
+pub fn detect(home: &Path) -> Option<Source> {
+    [".local/share", ".var/app/org.qbittorrent.qBittorrent/data"]
+        .iter()
+        .find_map(|data| Source::at(&home.join(data).join("qBittorrent/BT_backup")))
+}
+
+/// The config folder that goes with a `BT_backup`: `~/.config/qBittorrent`
+/// for `~/.local/share/qBittorrent`, `<app>/config/qBittorrent` for the
+/// Flatpak's `<app>/data/qBittorrent`.
+fn config_dir_of(bt_backup: &Path) -> Option<PathBuf> {
+    let data = bt_backup
+        .parent()
+        .filter(|dir| dir.ends_with("qBittorrent"))?
+        .parent()?;
+    if data.ends_with(".local/share") {
+        Some(data.parent()?.parent()?.join(".config/qBittorrent"))
+    } else if data.ends_with("data") {
+        Some(data.parent()?.join("config/qBittorrent"))
+    } else {
+        None
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CategoryEntry {
+    #[serde(default)]
+    save_path: Option<String>,
+}
+
+/// The categories of a `categories.json`, by name, each with its folder
+/// when qBittorrent had one set.
+///
+/// # Errors
+/// The file cannot be read or is not a categories file.
+pub fn read_categories(file: &Path) -> Result<Vec<(String, Option<PathBuf>)>, ImportError> {
+    let bytes = std::fs::read(file).map_err(|err| ImportError::io(file, &err))?;
+    let entries: BTreeMap<String, CategoryEntry> =
+        serde_json::from_slice(&bytes).map_err(|err| ImportError::io(file, &err))?;
+    Ok(entries
+        .into_iter()
+        .map(|(name, entry)| {
+            let folder = entry
+                .save_path
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from);
+            (name, folder)
+        })
+        .collect())
 }
 
 /// Reads every `<hash>.fastresume` of a `BT_backup` folder, with its
@@ -187,8 +292,18 @@ impl Engine {
     /// disk is checked rather than downloaded again, and carries over its
     /// category, tags, history and transfer totals. One that fails is
     /// reported and the rest go on.
-    pub async fn import(&self, items: Vec<Imported>) -> ImportReport {
-        let mut report = ImportReport::default();
+    ///
+    /// `categories` that are missing are created first, with their folders;
+    /// one that exists keeps the folder it has.
+    pub async fn import(
+        &self,
+        items: Vec<Imported>,
+        categories: Vec<(String, Option<PathBuf>)>,
+    ) -> ImportReport {
+        let mut report = ImportReport {
+            categories_added: self.add_categories(categories),
+            ..ImportReport::default()
+        };
         for item in items {
             let hash = item.hash.clone();
             if self.lookup(&hash) {
@@ -385,5 +500,116 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].category, "Movies");
         assert!(scan(&dir.path().join("none")).is_err());
+    }
+
+    /// A profile the way the system package lays it out under `home`.
+    fn native(home: &Path, resumes: usize) -> PathBuf {
+        let backup = home.join(".local/share/qBittorrent/BT_backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        for i in 0..resumes {
+            std::fs::write(backup.join(format!("{i:040x}.fastresume")), b"de").unwrap();
+        }
+        std::fs::create_dir_all(home.join(".config/qBittorrent")).unwrap();
+        backup
+    }
+
+    const CATEGORIES: &str = r#"{
+        "Games": {"download_path": null, "save_path": ""},
+        "Games/Switch": {"save_path": "/games/switch"}
+    }"#;
+
+    #[test]
+    fn detect_describes_the_system_install() {
+        let home = tempfile::tempdir().unwrap();
+        let backup = native(home.path(), 2);
+        std::fs::write(backup.join("notes.txt"), b"x").unwrap();
+        let config = home.path().join(".config/qBittorrent");
+        std::fs::write(config.join("categories.json"), CATEGORIES).unwrap();
+        std::fs::write(config.join("lockfile"), b"").unwrap();
+
+        let source = detect(home.path());
+
+        assert_eq!(
+            source,
+            Some(Source {
+                bt_backup: backup,
+                torrents: 2,
+                categories_file: Some(config.join("categories.json")),
+                categories: 2,
+                running: true,
+            })
+        );
+    }
+
+    #[test]
+    fn detect_falls_back_to_the_flatpak_install() {
+        let home = tempfile::tempdir().unwrap();
+        native(home.path(), 0);
+        let app = home.path().join(".var/app/org.qbittorrent.qBittorrent");
+        let backup = app.join("data/qBittorrent/BT_backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(
+            backup.join(format!("{}.fastresume", "ab".repeat(20))),
+            b"de",
+        )
+        .unwrap();
+        std::fs::create_dir_all(app.join("config/qBittorrent")).unwrap();
+        std::fs::write(app.join("config/qBittorrent/categories.json"), CATEGORIES).unwrap();
+
+        let source = detect(home.path()).unwrap();
+
+        assert_eq!(source.bt_backup, backup);
+        assert_eq!(source.categories, 2);
+        assert!(!source.running);
+    }
+
+    #[test]
+    fn detect_finds_nothing_without_resume_files() {
+        let home = tempfile::tempdir().unwrap();
+        native(home.path(), 0);
+
+        assert_eq!(detect(home.path()), None);
+        assert_eq!(detect(&home.path().join("nobody")), None);
+    }
+
+    #[test]
+    fn a_loose_folder_is_a_source_without_categories() {
+        let dir = backup(&[(&format!("{}.fastresume", "ab".repeat(20)), b"de")]);
+
+        let source = Source::at(dir.path()).unwrap();
+
+        assert_eq!(source.torrents, 1);
+        assert_eq!(source.categories_file, None);
+        assert_eq!(source.categories, 0);
+        assert!(!source.running);
+    }
+
+    #[test]
+    fn categories_come_with_their_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("categories.json");
+        std::fs::write(&file, CATEGORIES).unwrap();
+
+        let categories = read_categories(&file).unwrap();
+
+        assert_eq!(
+            categories,
+            [
+                ("Games".to_owned(), None),
+                ("Games/Switch".to_owned(), Some("/games/switch".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_damaged_categories_file_is_an_error_that_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("categories.json");
+        std::fs::write(&file, "[1, 2").unwrap();
+
+        let err = read_categories(&file).unwrap_err().to_string();
+
+        assert!(err.contains("categories.json"), "{err}");
+        assert!(read_categories(&dir.path().join("missing.json")).is_err());
     }
 }
