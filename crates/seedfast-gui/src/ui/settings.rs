@@ -5,13 +5,16 @@ use std::net::IpAddr;
 
 use egui::{Context, Id, Key, RichText, Ui};
 use seedfast_core::config::Config;
-use seedfast_core::import::ImportReport;
+use seedfast_core::import::{ImportReport, Source};
 
 use super::widgets::{
     self, SidebarRow, destructive_button, icon_button, inline_error, inline_field, primary_button,
     secondary_button, setting_row, sidebar_row, toggle,
 };
-use super::{Action, FolderPurpose, ImportView, SettingsPane, SettingsView, ViewModel};
+use super::{
+    Action, FolderPurpose, ImportView, QBITTORRENT_OPEN, SettingsPane, SettingsView, ViewModel,
+    format,
+};
 use crate::icons::Icon;
 use crate::snapshot::Snapshot;
 use crate::theme::{self, Palette, size, space};
@@ -133,7 +136,9 @@ fn pane(ui: &mut Ui, vm: &ViewModel, settings: &SettingsView, drafts: &mut Draft
         SettingsPane::Seeding => pane.seeding(ui),
         SettingsPane::Api => pane.api(ui, settings.api_password_saved),
         SettingsPane::Notifications => pane.notifications(ui),
-        SettingsPane::Import => pane.import(ui, settings.import.as_ref()),
+        SettingsPane::Import => {
+            pane.import(ui, vm.import_source.as_deref(), vm.import.as_ref());
+        }
     }
     actions
 }
@@ -583,12 +588,35 @@ impl Pane<'_> {
         }
     }
 
-    fn import(&mut self, ui: &mut Ui, import: Option<&ImportView>) {
+    fn import(&mut self, ui: &mut Ui, source: Option<&Source>, import: Option<&ImportView>) {
         let running = matches!(import, Some(ImportView::Running));
+        if let Some(source) = source {
+            setting_row(
+                ui,
+                "qBittorrent",
+                Some(&format::import_summary(source)),
+                |ui| {
+                    ui.add_enabled_ui(!running, |ui| {
+                        if primary_button(ui, "Import Now").clicked() {
+                            self.actions.push(Action::Import(source.bt_backup.clone()));
+                        }
+                    });
+                },
+            );
+            if source.running {
+                ui.add_space(space::S);
+                widgets::warning_row(ui, QBITTORRENT_OPEN);
+                ui.add_space(space::S);
+            }
+        }
         setting_row(
             ui,
-            "From qBittorrent",
-            Some("Choose its BT_backup folder to bring over torrents, categories and tags."),
+            if source.is_some() {
+                "Another folder"
+            } else {
+                "From qBittorrent"
+            },
+            Some("Choose a BT_backup folder to bring over its torrents, categories and tags."),
             |ui| {
                 ui.add_enabled_ui(!running, |ui| {
                     if secondary_button(ui, CHOOSE).clicked() {
@@ -615,11 +643,19 @@ impl Pane<'_> {
 }
 
 fn report_lines(ui: &mut Ui, palette: &Palette, report: &ImportReport) {
-    for text in [
+    let categories = (report.categories_added > 0).then(|| {
+        format::counted(
+            report.categories_added,
+            "category added",
+            "categories added",
+        )
+    });
+    let lines = [
         format!("{} added", report.added.len()),
         format!("{} already known", report.skipped_known.len()),
         format!("{} failed", report.failed.len()),
-    ] {
+    ];
+    for text in lines.into_iter().chain(categories) {
         ui.label(RichText::new(text).font(theme::body()).color(palette.text));
     }
     for (hash, reason) in &report.failed {

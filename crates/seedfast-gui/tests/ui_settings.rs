@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{Frame, harness, view_model};
+use common::{Frame, harness, qbittorrent, view_model};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
@@ -22,11 +22,23 @@ fn open_with(config: Config, settings_view: SettingsView) -> Harness<'static, Fr
     let mut vm = view_model(Vec::new(), &[]);
     vm.config = Some(config);
     vm.settings = Some(settings_view);
+    show(vm)
+}
+
+fn show(vm: ViewModel) -> Harness<'static, Frame> {
     let mut harness = harness(vm, |ui, vm| {
         settings::show(ui, vm, vm.settings.as_ref().unwrap())
     });
     harness.run_steps(5);
     harness
+}
+
+fn import_pane(prepare: impl FnOnce(&mut ViewModel)) -> Harness<'static, Frame> {
+    let mut vm = view_model(Vec::new(), &[]);
+    vm.config = Some(Config::default());
+    vm.settings = Some(pane(SettingsPane::Import));
+    prepare(&mut vm);
+    show(vm)
 }
 
 fn pane(pane: SettingsPane) -> SettingsView {
@@ -72,16 +84,14 @@ fn import_shows_report_counts() {
         added: vec!["a".into(), "b".into(), "c".into()],
         skipped_known: vec!["d".into(), "e".into()],
         failed: vec![("0123456789abcdef".into(), "No torrent file".into())],
+        categories_added: 10,
     };
-    let harness = open(SettingsView {
-        pane: SettingsPane::Import,
-        import: Some(ImportView::Done(Arc::new(report))),
-        ..SettingsView::default()
-    });
+    let harness = import_pane(|vm| vm.import = Some(ImportView::Done(Arc::new(report))));
 
     assert!(harness.query_by_label("3 added").is_some());
     assert!(harness.query_by_label("2 already known").is_some());
     assert!(harness.query_by_label("1 failed").is_some());
+    assert!(harness.query_by_label("10 categories added").is_some());
     assert!(
         harness
             .query_by_label("01234567: No torrent file")
@@ -103,6 +113,44 @@ fn choosing_the_backup_folder_asks_for_the_chooser() {
 }
 
 #[test]
+fn the_import_pane_offers_the_qbittorrent_it_found() {
+    let mut harness = import_pane(|vm| vm.import_source = Some(qbittorrent(false)));
+
+    harness.get_by_label("6 torrents and 10 categories");
+    harness.get_by_label("Import Now").click();
+    harness.run_steps(5);
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Import(qbittorrent(false).bt_backup.clone())]
+    );
+}
+
+#[test]
+fn the_import_pane_rests_while_an_import_runs() {
+    let mut harness = import_pane(|vm| {
+        vm.import_source = Some(qbittorrent(false));
+        vm.import = Some(ImportView::Running);
+    });
+
+    harness.get_by_label("Importing\u{2026}");
+    harness.get_by_label("Import Now").click();
+    harness.get_by_label("Choose\u{2026}").click();
+    harness.run_steps(5);
+
+    assert_eq!(harness.state().actions, []);
+}
+
+#[test]
+fn the_import_pane_warns_while_qbittorrent_looks_open() {
+    let harness = import_pane(|vm| vm.import_source = Some(qbittorrent(true)));
+
+    harness.get_by_label(
+        "qBittorrent looks open. Quit it first, or both will download the same files.",
+    );
+}
+
+#[test]
 fn remove_password_only_when_saved() {
     let without = open(pane(SettingsPane::Api));
     assert!(without.query_by_label("Remove Password").is_none());
@@ -110,7 +158,6 @@ fn remove_password_only_when_saved() {
     let mut with = open(SettingsView {
         pane: SettingsPane::Api,
         api_password_saved: true,
-        ..SettingsView::default()
     });
     with.get_by_label("Remove Password").click();
     with.run_steps(5);

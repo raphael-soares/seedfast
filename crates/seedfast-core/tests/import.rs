@@ -157,7 +157,7 @@ async fn imported_torrent_keeps_its_files_history_and_totals() {
     let dir = backup(&hash, Some(&torrent), &content);
     let engine = node.start().await;
 
-    let report = engine.import(scan(dir.path()).unwrap()).await;
+    let report = engine.import(scan(dir.path()).unwrap(), Vec::new()).await;
 
     assert_eq!(report.added, std::slice::from_ref(&hash));
     assert!(report.skipped_known.is_empty() && report.failed.is_empty());
@@ -197,7 +197,7 @@ async fn known_hash_is_skipped() {
         .await
         .unwrap();
 
-    let report = engine.import(scan(dir.path()).unwrap()).await;
+    let report = engine.import(scan(dir.path()).unwrap(), Vec::new()).await;
 
     assert_eq!(report.skipped_known, std::slice::from_ref(&hash));
     assert!(report.added.is_empty() && report.failed.is_empty());
@@ -214,7 +214,7 @@ async fn torrent_without_file_becomes_pending() {
     let dir = backup(&hash, None, &node.paths.home);
     let engine = node.start().await;
 
-    let report = engine.import(scan(dir.path()).unwrap()).await;
+    let report = engine.import(scan(dir.path()).unwrap(), Vec::new()).await;
 
     assert_eq!(report.added, std::slice::from_ref(&hash));
     let waiting = until(&engine, &hash, |_| true).await;
@@ -262,11 +262,46 @@ async fn a_bad_item_fails_alone() {
         ..bad.clone()
     };
 
-    let report = engine.import(vec![bad.clone(), good]).await;
+    let report = engine.import(vec![bad.clone(), good], Vec::new()).await;
 
     assert_eq!(report.added, [good_hash]);
     assert_eq!(report.failed.len(), 1);
     assert_eq!(report.failed[0].0, bad.hash);
     assert!(!report.failed[0].1.is_empty());
     engine.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn import_adds_missing_categories_and_keeps_the_folders_already_set() {
+    let mut node = node();
+    let engine = node.start().await;
+    engine
+        .create_category("Movies", Some("/mine/movies".into()))
+        .unwrap();
+
+    let report = engine
+        .import(
+            Vec::new(),
+            vec![
+                ("Games".to_owned(), None),
+                ("Games/Switch".to_owned(), Some("/qbt/switch".into())),
+                ("Movies".to_owned(), Some("/qbt/movies".into())),
+                ("bad//name".to_owned(), None),
+            ],
+        )
+        .await;
+
+    assert_eq!(report.categories_added, 2);
+    assert_eq!(
+        engine.categories_with_folders(),
+        [
+            ("Games".to_owned(), None),
+            ("Games/Switch".to_owned(), Some("/qbt/switch".into())),
+            ("Movies".to_owned(), Some("/mine/movies".into())),
+        ]
+    );
+    engine.stop().await.unwrap();
+
+    let store = Store::load(&node.paths.store_file()).unwrap();
+    assert!(store.categories.contains_key("Games/Switch"));
 }

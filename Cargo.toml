@@ -29,7 +29,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 resvg = { version = "0.45", default-features = false }
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustix = { version = "1", default-features = false, features = ["process", "std", "system"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std", "system"] }
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
 serde_json = "1"

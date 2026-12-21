@@ -4,14 +4,14 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{Frame, harness, torrent, view_model};
+use common::{Frame, harness, qbittorrent, torrent, view_model};
 use egui::Modifiers;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use seedfast_core::model::{Filter, State, StateFilter, Torrent};
 use seedfast_gui::backend::Op;
 use seedfast_gui::gui_state::{Column, Sort};
-use seedfast_gui::ui::{self, Action, ViewModel};
+use seedfast_gui::ui::{self, Action, ImportView, ViewModel};
 
 fn with_category(hash: &str, name: &str, category: &str) -> Torrent {
     Torrent {
@@ -71,6 +71,26 @@ fn tagged(hash: &str, name: &str, tag: &str) -> Torrent {
         tags: vec![tag.into()],
         ..torrent(hash, name, State::Downloading)
     }
+}
+
+#[test]
+fn the_sidebar_foot_shows_the_free_space_of_the_download_disk() {
+    let mut vm = view_model(Vec::new(), &[]);
+    std::sync::Arc::make_mut(vm.snapshot.as_mut().unwrap()).free_space = Some(412_300_000_000);
+    let mut harness = sidebar(vm);
+
+    harness.run();
+
+    harness.get_by_label("412 GB free");
+}
+
+#[test]
+fn the_sidebar_foot_says_nothing_about_a_disk_it_could_not_ask() {
+    let mut harness = sidebar(view_model(Vec::new(), &[]));
+
+    harness.run();
+
+    assert!(harness.query_by_label_contains("free").is_none());
 }
 
 #[test]
@@ -397,6 +417,159 @@ fn the_add_button_asks_to_add_a_torrent() {
     harness.run();
 
     assert_eq!(harness.state().actions, [Action::OpenAdd]);
+}
+
+fn with_selected(hashes: &[&str]) -> Harness<'static, Frame> {
+    let mut vm = three_rows();
+    vm.selection = set(hashes);
+    let mut harness = toolbar(vm);
+    harness.run();
+    harness
+}
+
+fn click(harness: &mut Harness<'static, Frame>, label: &str) {
+    harness.get_by_label(label).click();
+    harness.run();
+}
+
+#[test]
+fn the_toolbar_acts_on_rows_only_while_some_are_selected() {
+    let harness = with_selected(&[]);
+
+    for label in ["Resume", "Stop", "Remove"] {
+        assert!(harness.query_by_label(label).is_none(), "{label}");
+    }
+}
+
+#[test]
+fn resume_starts_the_selected_rows() {
+    let mut harness = with_selected(&["aa", "cc"]);
+
+    click(&mut harness, "Resume");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::Start(hashes(&["aa", "cc"])))]
+    );
+}
+
+#[test]
+fn stop_stops_the_selected_rows() {
+    let mut harness = with_selected(&["aa", "cc"]);
+
+    click(&mut harness, "Stop");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::Stop(hashes(&["aa", "cc"])))]
+    );
+}
+
+#[test]
+fn remove_asks_before_deleting_the_selected_rows() {
+    let mut harness = with_selected(&["aa", "bb"]);
+
+    click(&mut harness, "Remove");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::AskDelete(hashes(&["aa", "bb"]))]
+    );
+}
+
+#[test]
+fn resume_is_off_while_no_selected_row_is_stopped() {
+    let mut harness = with_selected(&["aa", "bb"]);
+
+    assert!(
+        harness
+            .get_by_label("Resume")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(!harness.get_by_label("Stop").accesskit_node().is_disabled());
+    click(&mut harness, "Resume");
+
+    assert_eq!(harness.state().actions, []);
+}
+
+#[test]
+fn stop_is_off_while_every_selected_row_is_stopped() {
+    let mut harness = with_selected(&["cc"]);
+
+    assert!(harness.get_by_label("Stop").accesskit_node().is_disabled());
+    assert!(
+        !harness
+            .get_by_label("Resume")
+            .accesskit_node()
+            .is_disabled()
+    );
+    click(&mut harness, "Stop");
+
+    assert_eq!(harness.state().actions, []);
+}
+
+#[test]
+fn a_selected_row_the_search_hides_is_left_alone() {
+    let mut vm = three_rows();
+    vm.selection = set(&["aa", "bb"]);
+    vm.search = "alp".into();
+    let mut harness = toolbar(vm);
+    harness.run();
+
+    click(&mut harness, "Remove");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::AskDelete(hashes(&["aa"]))]
+    );
+}
+
+const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+
+fn paste(harness: &mut Harness<'static, Frame>, text: &str) {
+    harness.event(egui::Event::Paste(text.to_owned()));
+    harness.run();
+}
+
+#[test]
+fn a_magnet_pasted_over_the_list_asks_to_add_it() {
+    let mut harness = window(three_rows());
+
+    paste(&mut harness, &format!("{MAGNET}\n"));
+
+    assert_eq!(harness.state().actions, [Action::AddMagnet(MAGNET.into())]);
+}
+
+#[test]
+fn pasted_text_that_is_no_magnet_is_left_alone() {
+    let mut harness = window(three_rows());
+
+    paste(&mut harness, "groceries: milk, eggs");
+
+    assert_eq!(harness.state().actions, []);
+}
+
+#[test]
+fn a_magnet_pasted_in_the_search_field_stays_there() {
+    let mut harness = window(three_rows());
+    harness.get_by_label("Search").click();
+    harness.run();
+
+    paste(&mut harness, MAGNET);
+
+    assert_eq!(harness.state().actions, [Action::Search(MAGNET.into())]);
+}
+
+#[test]
+fn a_magnet_pasted_under_a_dialog_is_left_alone() {
+    let mut vm = three_rows();
+    vm.deleting = Some(hashes(&["bb"]));
+    let mut harness = window(vm);
+
+    paste(&mut harness, MAGNET);
+
+    assert_eq!(harness.state().actions, []);
 }
 
 #[test]
@@ -889,6 +1062,111 @@ fn an_empty_list_offers_to_add_a_torrent() {
     harness.run();
 
     assert_eq!(harness.state().actions, [Action::OpenAdd]);
+}
+
+const IMPORT: &str = "Import from qBittorrent";
+
+fn empty_with_qbittorrent(running: bool) -> ViewModel {
+    let mut vm = view_model(Vec::new(), &[]);
+    vm.import_source = Some(qbittorrent(running));
+    vm
+}
+
+#[test]
+fn an_empty_list_offers_the_import_when_qbittorrent_is_found() {
+    let mut harness = list(empty_with_qbittorrent(false));
+
+    harness.run();
+    harness.get_by_label("Bring your torrents from qBittorrent");
+    harness.get_by_label("Found 6 torrents and 10 categories.");
+    harness.get_by_label(IMPORT).click();
+    harness.run();
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Import(qbittorrent(false).bt_backup.clone())]
+    );
+}
+
+#[test]
+fn the_import_offer_keeps_add_torrent_beside_it() {
+    let mut harness = list(empty_with_qbittorrent(false));
+
+    harness.run();
+    harness.get_by_label("Add Torrent…").click();
+    harness.run();
+
+    assert_eq!(harness.state().actions, [Action::OpenAdd]);
+}
+
+#[test]
+fn the_import_offer_counts_one_of_each_in_the_singular() {
+    let mut vm = view_model(Vec::new(), &[]);
+    vm.import_source = Some(std::sync::Arc::new(seedfast_core::import::Source {
+        torrents: 1,
+        categories: 1,
+        ..(*qbittorrent(false)).clone()
+    }));
+    let mut harness = list(vm);
+
+    harness.run();
+
+    harness.get_by_label("Found 1 torrent and 1 category.");
+}
+
+#[test]
+fn the_import_offer_leaves_out_categories_when_there_are_none() {
+    let mut vm = view_model(Vec::new(), &[]);
+    vm.import_source = Some(std::sync::Arc::new(seedfast_core::import::Source {
+        categories_file: None,
+        categories: 0,
+        ..(*qbittorrent(false)).clone()
+    }));
+    let mut harness = list(vm);
+
+    harness.run();
+
+    harness.get_by_label("Found 6 torrents.");
+}
+
+#[test]
+fn a_search_or_a_filter_hides_the_import_offer() {
+    let mut searching = empty_with_qbittorrent(false);
+    searching.search = "dune".into();
+    let mut filtered = empty_with_qbittorrent(false);
+    filtered.filter = Filter::Uncategorized;
+
+    for vm in [searching, filtered] {
+        let mut harness = list(vm);
+        harness.run();
+
+        assert!(harness.query_by_label(IMPORT).is_none());
+        harness.get_by_label("No torrents");
+    }
+}
+
+#[test]
+fn the_import_offer_says_so_while_the_import_runs() {
+    let mut vm = empty_with_qbittorrent(false);
+    vm.import = Some(ImportView::Running);
+    let mut harness = list(vm);
+
+    harness.run_steps(5);
+
+    harness.get_by_label("Importing…");
+    assert!(harness.query_by_label(IMPORT).is_none());
+}
+
+#[test]
+fn the_import_offer_warns_while_qbittorrent_looks_open() {
+    let mut harness = list(empty_with_qbittorrent(true));
+
+    harness.run();
+
+    harness.get_by_label(
+        "qBittorrent looks open. Quit it first, or both will download the same files.",
+    );
+    harness.get_by_label(IMPORT);
 }
 
 #[test]

@@ -65,6 +65,29 @@ impl Engine {
         self.save()
     }
 
+    /// Creates the ones that are missing and returns how many; a category
+    /// that exists keeps its folder and a bad name is left out.
+    pub(crate) fn add_categories(&self, categories: Vec<(String, Option<PathBuf>)>) -> usize {
+        let mut added = 0;
+        {
+            let mut store = self.store();
+            for (name, folder) in categories {
+                if check_name(&name).is_err() || store.categories.contains_key(&name) {
+                    continue;
+                }
+                let folder = self.folder(folder);
+                store.categories.insert(name, Category { folder });
+                added += 1;
+            }
+        }
+        if added > 0
+            && let Err(err) = self.save()
+        {
+            log::warn!("import: the new categories were not saved: {err}");
+        }
+        added
+    }
+
     /// Creates the category when it is missing and leaves it alone otherwise.
     ///
     /// # Errors

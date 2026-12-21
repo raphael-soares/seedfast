@@ -1,6 +1,8 @@
 //! One torrent in full, as a modal: facts, files, trackers, peers and where
 //! the data lives.
 
+use std::collections::BTreeSet;
+
 use egui::{
     Align, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
 };
@@ -9,10 +11,12 @@ use jiff::tz::TimeZone;
 use seedfast_core::engine::{FileEntry, Peer};
 use seedfast_core::model::{CategoryNode, Torrent};
 
+use super::file_tree;
 use super::format;
+use super::tag_editor::{self, TagChange};
 use super::widgets::{
     DialogFrame, SidebarRow, dialog_with_header, empty_state, header_row, inline_error, list_row,
-    progress_bar, secondary_button, sidebar_row,
+    progress_bar, row_cell, secondary_button, sidebar_row,
 };
 use super::{Action, DetailTab, DetailView, FolderPurpose, ViewModel};
 use crate::backend::Op;
@@ -40,8 +44,6 @@ const STAT_COUNT: usize = 4;
 const COMBO_WIDTH: f32 = size::SETTING_COMBO;
 const ROW_HEIGHT: f32 = 36.0;
 const PIECES_HEIGHT: f32 = 8.0;
-const PERCENT_WIDTH: f32 = 56.0;
-const SIZE_WIDTH: f32 = 84.0;
 const UNCATEGORIZED: &str = "Uncategorized";
 
 #[must_use]
@@ -506,7 +508,15 @@ fn options(ui: &mut Ui, vm: &ViewModel, torrent: &Torrent, actions: &mut Vec<Act
                 card.row("Category", |ui| {
                     category_combo(ui, vm, torrent, actions);
                 });
-                card.text("Tags", none_if_empty(&torrent.tags.join(", ")));
+                card.row("Tags", |ui| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    let known = vm.snapshot.as_deref().map(|all| all.tags.as_slice());
+                    let known = known.unwrap_or_default();
+                    if let Some(change) = tag_editor::show(ui, "detail-tags", &torrent.tags, known)
+                    {
+                        actions.push(Action::Op(tag_op(&torrent.hash, change)));
+                    }
+                });
                 card.row("Save path", |ui| {
                     if secondary_button(ui, "Move Data…").clicked() {
                         actions.push(Action::PickFolder(FolderPurpose::Move(vec![
@@ -522,6 +532,20 @@ fn options(ui: &mut Ui, vm: &ViewModel, torrent: &Torrent, actions: &mut Vec<Act
                 });
             });
         });
+}
+
+fn tag_op(hash: &str, change: TagChange) -> Op {
+    let hashes = vec![hash.to_owned()];
+    match change {
+        TagChange::Add(tag) => Op::AddTags {
+            hashes,
+            tags: BTreeSet::from([tag]),
+        },
+        TagChange::Remove(tag) => Op::RemoveTags {
+            hashes,
+            tags: BTreeSet::from([tag]),
+        },
+    }
 }
 
 fn category_combo(ui: &mut Ui, vm: &ViewModel, torrent: &Torrent, actions: &mut Vec<Action>) {
@@ -661,105 +685,27 @@ fn files(ui: &mut Ui, torrent: &Torrent, data: Option<&DetailData>, actions: &mu
         );
         return;
     }
-    let wanted = data.files.iter().filter(|file| file.wanted).count();
-    ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show_rows(ui, ROW_HEIGHT, data.files.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for file in &data.files[range] {
-                file_row(ui, torrent, data, file, wanted, actions);
-            }
-        });
-}
-
-fn file_row(
-    ui: &mut Ui,
-    torrent: &Torrent,
-    data: &DetailData,
-    file: &FileEntry,
-    wanted: usize,
-    actions: &mut Vec<Action>,
-) {
-    let palette = theme::palette(ui.ctx());
-    let name = file.path.display().to_string();
-    let last = file.wanted && wanted == 1;
-    list_row(ui, ROW_HEIGHT, |ui| {
-        let mut checked = file.wanted;
-        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, palette.dim);
-        let response = ui.add_enabled(!last, egui::Checkbox::without_text(&mut checked));
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::Checkbox,
-                !last,
-                checked,
-                format!("Download {name}"),
-            )
-        });
-        if response.changed() {
-            let files = data
-                .files
-                .iter()
-                .filter(|other| {
-                    if other.index == file.index {
-                        checked
-                    } else {
-                        other.wanted
-                    }
-                })
-                .map(|other| other.index)
-                .collect();
-            actions.push(Action::Op(Op::SetOnlyFiles {
-                hash: torrent.hash.clone(),
-                files,
-            }));
-        }
-        response.on_disabled_hover_text("At least one file must be downloaded");
-        let color = if file.wanted {
-            palette.text
-        } else {
-            palette.dim
-        };
-        let name_width =
-            (ui.available_width() - PERCENT_WIDTH - SIZE_WIDTH - space::M * 2.0).max(size::ICON);
-        cell(ui, name_width, Align::Min, |ui| {
-            ui.add(Label::new(RichText::new(&name).font(theme::body()).color(color)).truncate())
-                .on_hover_text(&name);
-        });
-        cell(ui, PERCENT_WIDTH, Align::Max, |ui| {
-            ui.label(
-                RichText::new(file_percent(file))
-                    .font(theme::callout())
-                    .color(palette.secondary),
-            );
-        });
-        cell(ui, SIZE_WIDTH, Align::Max, |ui| {
-            ui.label(
-                RichText::new(format::bytes(file.size))
-                    .font(theme::callout())
-                    .color(palette.secondary),
-            );
-        });
-    });
-}
-
-fn file_percent(file: &FileEntry) -> String {
-    if file.size == 0 {
-        return "100%".to_owned();
-    }
-    let percent = u128::from(file.done.min(file.size)) * 100 / u128::from(file.size);
-    format!("{percent}%")
-}
-
-fn cell(ui: &mut Ui, width: f32, align: Align, content: impl FnOnce(&mut Ui)) {
-    let layout = if align == Align::Max {
-        Layout::right_to_left(Align::Center)
-    } else {
-        Layout::left_to_right(Align::Center)
+    let options = file_tree::Options {
+        verb: "Download",
+        progress: true,
+        wanted: &|file: &FileEntry| file.wanted,
+        keep_one: true,
+        row_height: ROW_HEIGHT,
     };
-    ui.allocate_ui_with_layout(Vec2::new(width, ROW_HEIGHT), layout, |ui| {
-        ui.set_width(width);
-        content(ui);
-    });
+    let change = file_tree::show(
+        ui,
+        "detail-files",
+        &torrent.hash,
+        &torrent.name,
+        &data.files,
+        &options,
+    );
+    if let Some(change) = change {
+        actions.push(Action::Op(Op::SetOnlyFiles {
+            hash: torrent.hash.clone(),
+            files: change.wanted_after(&data.files, |file| file.wanted),
+        }));
+    }
 }
 
 fn trackers(ui: &mut Ui, data: Option<&DetailData>) {
@@ -849,7 +795,7 @@ fn peer_cells(ui: &mut Ui, widths: [f32; 4], palette: &Palette, header: bool, te
     let draw = |ui: &mut Ui| {
         for (index, (width, text)) in widths.iter().zip(texts).enumerate() {
             let align = if index < 2 { Align::Min } else { Align::Max };
-            cell(ui, *width, align, |ui| {
+            row_cell(ui, Vec2::new(*width, ROW_HEIGHT), align, |ui| {
                 ui.add(Label::new(RichText::new(text).font(font.clone()).color(color)).truncate());
             });
         }

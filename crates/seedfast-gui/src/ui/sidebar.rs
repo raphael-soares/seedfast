@@ -136,6 +136,15 @@ fn footer(ui: &mut Ui, snapshot: &Snapshot, palette: &Palette) {
                     snapshot.server.up_info_speed,
                 );
             });
+            if let Some(free) = snapshot.free_space {
+                ui.add_space(space::XS);
+                ui.label(
+                    RichText::new(format::free(free))
+                        .font(theme::subheadline())
+                        .color(palette.dim),
+                )
+                .on_hover_text("Free space on the download folder's disk");
+            }
         });
 }
 

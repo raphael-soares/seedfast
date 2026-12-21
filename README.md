@@ -18,11 +18,11 @@
 - **Nothing to set up.** The BitTorrent engine runs inside the app. The first launch downloads to your Downloads folder with DHT, UPnP and a random listen port already on.
 - **The everyday view first.** A sidebar with states and categories, a sortable list with the columns you choose, and the total speeds at the foot of the sidebar. Tags stay folded until you open them. Drag a torrent onto a category to move it, or between rows to put the list in your own order.
 - **Detail when you need it.** Open a torrent for its general facts, its files (tick the ones to download, with progress), its trackers and its connected peers.
-- **Magnets and files.** Paste a magnet or drop a `.torrent` on the window. The sheet lists the files once the metadata arrives, so you can leave some out before anything downloads. seedfast also registers as the handler for `magnet:` links and `.torrent` files.
+- **Magnets and files.** Paste a magnet or drop a `.torrent` on the window. One dialog has the category, the folder with the room left on its disk, the tags and the files as a tree, so you can leave some out before anything downloads. seedfast also registers as the handler for `magnet:` links and `.torrent` files.
 - **Quiet in the background.** Closing the window keeps seeding from the tray; **Quit** stops the engine. Notifications cover a finished download, a download with no progress for a while (30 minutes by default) and a torrent that stops on an error, each once.
 - **Categories, tags and goals.** A category can keep its torrents in a folder of its own. A finished torrent can stop at a share ratio or a seeding time you set. Both goals are off by default.
 - **Radarr and Sonarr.** seedfast can serve the part of the qBittorrent Web API they use, so they treat it as a qBittorrent download client.
-- **From qBittorrent.** Bring over torrents, categories, tags and seeding history without downloading anything again.
+- **From qBittorrent.** The first launch finds qBittorrent's torrents and offers to bring them over with their categories, tags and seeding history, without downloading anything again.
 
 ## Install
 
@@ -42,7 +42,9 @@ seedfast is light or dark as the desktop asks. With the Noctalia shell it can ta
 
 ## Use
 
-Open seedfast and press **Add Torrent…** in the toolbar, or open a magnet link from a site. Pick a category and where to save, check the files, then confirm. Right-click a row to start, stop, recheck, set a category or tags, move the data, copy the magnet, open the folder or delete.
+Press **Add Torrent…** in the toolbar, paste a magnet with Ctrl+V over the list, or open a magnet link from a site. A magnet already on the clipboard fills the dialog when it opens. Pick a category, see where the torrent will be saved and how much room is left there, tick the files and folders you want, then **Add**. A magnet can be added before its file list arrives: every file downloads then.
+
+Select rows and the toolbar shows **Resume**, **Stop** and **Remove** for them. Right-click a row to start, stop, recheck, set a category or tags, move the data, copy the magnet, open the folder or delete.
 
 Settings has these panes:
 
@@ -71,7 +73,9 @@ seedfast answers as qBittorrent 5.0 (`app/version` is `v5.0.0`, `app/webapiVersi
 
 ## Import from qBittorrent
 
-In **Settings > Import**, choose qBittorrent's `BT_backup` folder (on Linux, usually `~/.local/share/qBittorrent/BT_backup`). Each torrent is added where qBittorrent kept its files, so the data is checked in place and not downloaded again. Category names, tags, the added and completed dates, the uploaded and downloaded totals, the seeding time and whether the torrent was stopped come along. A torrent seedfast already has is skipped, and one that cannot be read is listed in the report while the rest go on. It is a one-time copy, not a sync.
+seedfast looks for qBittorrent's torrents in `~/.local/share/qBittorrent/BT_backup` and, for the Flatpak, in `~/.var/app/org.qbittorrent.qBittorrent/data/qBittorrent/BT_backup`. When it finds them and your list is empty, the window offers **Import from qBittorrent**. **Settings > Import** has the same button at any time, and **Choose…** for a `BT_backup` folder somewhere else. Quit qBittorrent first, or both will download the same files.
+
+Each torrent is added where qBittorrent kept its files, so the data is checked in place and not downloaded again. The categories of qBittorrent's `categories.json` are created with their folders, including the ones no torrent uses; a category seedfast already has keeps its folder. Tags, the added and completed dates, the uploaded and downloaded totals, the seeding time and whether the torrent was stopped come along. A torrent seedfast already has is skipped, and one that cannot be read is listed in the report while the rest go on. It is a one-time copy, not a sync.
 
 ## Command line
 

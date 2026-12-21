@@ -24,14 +24,15 @@ mod warning_row;
 
 pub use alert::{AlertButton, alert};
 pub use button::{
-    ButtonKind, button_with_icon, destructive_button, primary_button, secondary_button,
+    ButtonKind, button_width, button_with_icon, destructive_button, primary_button,
+    secondary_button,
 };
-pub use chip::chip;
+pub use chip::{chip, removable_chip};
 pub use dialog::{DialogFrame, dialog, dialog_with_header, header_row};
-pub use empty_state::empty_state;
+pub use empty_state::{EmptyState, EmptyStateChoice, empty_state, empty_state_with};
 pub use icon_button::icon_button;
 pub use inline_error::inline_error;
-pub use list_row::list_row;
+pub use list_row::{list_row, row_cell};
 pub use progress_bar::progress_bar;
 pub use segmented::segmented;
 pub use setting_row::setting_row;
@@ -40,7 +41,7 @@ pub use sidebar_row::{SidebarRow, fold_clicked, sidebar_row};
 pub use status_badge::{BadgeSize, status_badge};
 pub use switch::{switch, toggle};
 pub use text_area::text_area;
-pub use text_field::{inline_field, secret_field, text_field};
+pub use text_field::{filling_field, inline_field, secret_field, text_field};
 pub use toolbar::toolbar;
 pub use warning_row::warning_row;
 

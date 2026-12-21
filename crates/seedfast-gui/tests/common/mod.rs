@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use egui::Ui;
 use egui_kittest::Harness;
+use seedfast_core::import::Source;
 use seedfast_core::model::{ServerState, State, Torrent};
 use seedfast_gui::gui_state::GuiState;
 use seedfast_gui::snapshot::Snapshot;
@@ -31,6 +32,17 @@ pub fn torrent(hash: &str, name: &str, state: State) -> Torrent {
         content_path: format!("/home/ada/Downloads/{name}").into(),
         ..Torrent::default()
     }
+}
+
+/// A qBittorrent profile with six torrents and ten categories.
+pub fn qbittorrent(running: bool) -> Arc<Source> {
+    Arc::new(Source {
+        bt_backup: "/home/ada/.local/share/qBittorrent/BT_backup".into(),
+        torrents: 6,
+        categories_file: Some("/home/ada/.config/qBittorrent/categories.json".into()),
+        categories: 10,
+        running,
+    })
 }
 
 /// The view model of a running engine with these torrents and categories.

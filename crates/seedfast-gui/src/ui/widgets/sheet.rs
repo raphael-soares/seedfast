@@ -43,18 +43,19 @@ pub enum SheetAction {
     Primary,
 }
 
-/// A modal sheet: one at a time. Enter triggers the primary button (or
-/// `Cancel` when the primary is destructive), Esc triggers `Cancel`. `body`
-/// scrolls when taller than 80% of the window. Returns the button the user
-/// chose this frame.
+/// A modal sheet, `width` wide when the window has the room: one at a time.
+/// Enter triggers the primary button (or `Cancel` when the primary is
+/// destructive), Esc triggers `Cancel`. `body` scrolls when taller than 80%
+/// of the window. Returns the button the user chose this frame.
 pub fn sheet(
     ctx: &egui::Context,
     id: &str,
     title: &str,
+    width: f32,
     buttons: &SheetButtons<'_>,
     body: impl FnOnce(&mut Ui),
 ) -> Option<SheetAction> {
-    sheet_with_header(ctx, id, title, buttons, |_| {}, body)
+    sheet_with_header(ctx, id, title, width, buttons, |_| {}, body)
 }
 
 /// Like [`sheet`], with `header` drawn above the title (the steps of an
@@ -63,6 +64,7 @@ pub fn sheet_with_header(
     ctx: &egui::Context,
     id: &str,
     title: &str,
+    width: f32,
     buttons: &SheetButtons<'_>,
     header: impl FnOnce(&mut Ui),
     body: impl FnOnce(&mut Ui),
@@ -73,7 +75,7 @@ pub fn sheet_with_header(
     take_focus_once(ctx, id);
     scrim(ctx, id);
 
-    let width = size::SHEET_WIDTH.min(screen.width() - space::XL * 2.0);
+    let width = width.min(screen.width() - space::XL * 2.0);
     let body_height = (screen.height() * size::SHEET_MAX_HEIGHT - 140.0).max(80.0);
     let mut action = None;
     egui::Area::new(id.with("panel"))
