@@ -195,6 +195,24 @@ fn a_download_that_is_not_moving_says_so_in_place_of_the_bar() {
 }
 
 #[test]
+fn a_narrow_status_cell_leaves_the_percent_out_whole() {
+    let mut harness = list(view_model(
+        vec![
+            torrent("aa", "Alpha", State::StalledDl),
+            torrent("bb", "Bravo", State::Downloading),
+        ],
+        &[],
+    ));
+    harness.set_size(egui::vec2(560.0, 400.0));
+
+    harness.run();
+
+    harness.get_by_role_and_label(Role::Label, "Stalled");
+    harness.get_by_role(Role::ProgressIndicator);
+    assert!(harness.query_by_label("40%").is_none());
+}
+
+#[test]
 fn status_lists_only_the_states_some_torrent_is_in() {
     let mut harness = sidebar(three_rows());
 

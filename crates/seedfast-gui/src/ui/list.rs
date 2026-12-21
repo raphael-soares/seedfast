@@ -28,6 +28,7 @@ const HEADER_HEIGHT: f32 = 28.0;
 const ROW_HEIGHT: f32 = size::SIDEBAR_ROW_HEIGHT;
 const PERCENT_WIDTH: f32 = 36.0;
 const BAR_WIDTH: f32 = 72.0;
+const BAR_MIN_WIDTH: f32 = 32.0;
 const NAME_SHARE: f32 = 0.4;
 const MENU_WIDTH: f32 = 220.0;
 const ARROW: f32 = 12.0;
@@ -239,7 +240,7 @@ fn table(
             .header(HEADER_HEIGHT, |mut header| {
                 for (at, column) in columns.iter().enumerate() {
                     let (_, response) = header.col(|ui| {
-                        lead(ui, at);
+                        inset(ui, at, columns.len());
                         header_cell(ui, vm, *column, palette);
                     });
                     if let Some(hint) = hint(*column) {
@@ -254,7 +255,7 @@ fn table(
                     row.set_selected(vm.selection.contains(&torrent.hash));
                     for (at, column) in columns.iter().enumerate() {
                         row.col(|ui| {
-                            lead(ui, at);
+                            inset(ui, at, columns.len());
                             cell(ui, torrent, *column, palette);
                         });
                     }
@@ -268,8 +269,11 @@ fn table(
     keys(ui, vm, &order, actions);
 }
 
-/// Keeps the first column off the edge of the list.
-fn lead(ui: &mut Ui, column: usize) {
+/// Keeps the first and the last column off the edges of the list.
+fn inset(ui: &mut Ui, column: usize, columns: usize) {
+    if column + 1 == columns {
+        ui.set_max_width(ui.available_width() - space::M);
+    }
     if column == 0 {
         ui.add_space(space::M);
     }
@@ -558,8 +562,16 @@ fn progress_cell(ui: &mut Ui, t: &Torrent, palette: &Palette) {
     });
 }
 
+fn width_of(ui: &Ui, text: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), theme::body(), egui::Color32::PLACEHOLDER)
+        .size()
+        .x
+}
+
 /// The word, with the precise phrase on hover. A download that is moving
-/// shows the bar in place of the word; any unfinished one adds the percent.
+/// shows the bar in place of the word; any unfinished one adds the percent,
+/// which is left out whole when the cell has no room for it.
 #[allow(clippy::cast_possible_truncation)] // a fraction of one
 fn status_cell(ui: &mut Ui, t: &Torrent, palette: &Palette) {
     let word = t.state.label();
@@ -567,31 +579,37 @@ fn status_cell(ui: &mut Ui, t: &Torrent, palette: &Palette) {
     let unfinished = t.progress < 1.0 && !errored;
     let fraction = t.progress.clamp(0.0, 1.0);
     ui.spacing_mut().item_spacing.x = space::S;
-    let shown = if unfinished && t.state.status() == Status::Downloading {
-        ui.allocate_ui_with_layout(
-            Vec2::new(BAR_WIDTH, ui.available_height()),
-            Layout::left_to_right(Align::Center),
-            |ui| progress_bar(ui, word, Some(fraction as f32)),
-        )
-        .inner
+    let room = ui.available_width();
+    let percent = unfinished.then(|| format!("{:.0}%", (fraction * 100.0).floor()));
+    let percent_room = percent
+        .as_deref()
+        .map_or(0.0, |percent| space::S + width_of(ui, percent));
+    let (shown, fits) = if unfinished && t.state.status() == Status::Downloading {
+        let fits = room - percent_room >= BAR_MIN_WIDTH;
+        let bar = if fits { room - percent_room } else { room };
+        let shown = ui
+            .allocate_ui_with_layout(
+                Vec2::new(bar.min(BAR_WIDTH), ui.available_height()),
+                Layout::left_to_right(Align::Center),
+                |ui| progress_bar(ui, word, Some(fraction as f32)),
+            )
+            .inner;
+        (shown, fits)
     } else {
+        let fits = unfinished && width_of(ui, word) + percent_room <= room;
         let color = if errored {
             palette.danger
         } else {
             palette.secondary
         };
-        text(ui, word, color)
+        (text(ui, word, color), fits)
     };
     let detail = t.state.detail();
     if detail != word {
         shown.on_hover_text(detail);
     }
-    if unfinished {
-        text(
-            ui,
-            &format!("{:.0}%", (fraction * 100.0).floor()),
-            palette.secondary,
-        );
+    if fits && let Some(percent) = percent {
+        text(ui, &percent, palette.secondary);
     }
 }
 
