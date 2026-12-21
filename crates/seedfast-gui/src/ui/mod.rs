@@ -258,8 +258,7 @@ impl ViewModel {
         let mut rows: Vec<&Torrent> = snapshot
             .torrents
             .iter()
-            .filter(|t| self.filter.matches(t))
-            .filter(|t| needle.is_empty() || t.name.to_lowercase().contains(&needle))
+            .filter(|t| self.shows(t, &needle))
             .collect();
         if self.sort.manual {
             let places: HashMap<&str, usize> = self
@@ -273,6 +272,30 @@ impl ViewModel {
             list::sort(&mut rows, self.sort);
         }
         rows
+    }
+
+    /// The selected torrents among the ones the list shows, which is what
+    /// the toolbar acts on: a row the filter hides stays as it is.
+    #[must_use]
+    pub fn selected(&self) -> Vec<&Torrent> {
+        let Some(snapshot) = &self.snapshot else {
+            return Vec::new();
+        };
+        if self.selection.is_empty() {
+            return Vec::new();
+        }
+        let needle = self.search.trim().to_lowercase();
+        snapshot
+            .torrents
+            .iter()
+            .filter(|t| self.selection.contains(&t.hash) && self.shows(t, &needle))
+            .collect()
+    }
+
+    /// `needle` is the search text, trimmed and in lowercase.
+    fn shows(&self, torrent: &Torrent, needle: &str) -> bool {
+        self.filter.matches(torrent)
+            && (needle.is_empty() || torrent.name.to_lowercase().contains(needle))
     }
 
     #[must_use]

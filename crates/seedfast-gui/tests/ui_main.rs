@@ -419,6 +419,112 @@ fn the_add_button_asks_to_add_a_torrent() {
     assert_eq!(harness.state().actions, [Action::OpenAdd]);
 }
 
+fn with_selected(hashes: &[&str]) -> Harness<'static, Frame> {
+    let mut vm = three_rows();
+    vm.selection = set(hashes);
+    let mut harness = toolbar(vm);
+    harness.run();
+    harness
+}
+
+fn click(harness: &mut Harness<'static, Frame>, label: &str) {
+    harness.get_by_label(label).click();
+    harness.run();
+}
+
+#[test]
+fn the_toolbar_acts_on_rows_only_while_some_are_selected() {
+    let harness = with_selected(&[]);
+
+    for label in ["Resume", "Stop", "Remove"] {
+        assert!(harness.query_by_label(label).is_none(), "{label}");
+    }
+}
+
+#[test]
+fn resume_starts_the_selected_rows() {
+    let mut harness = with_selected(&["aa", "cc"]);
+
+    click(&mut harness, "Resume");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::Start(hashes(&["aa", "cc"])))]
+    );
+}
+
+#[test]
+fn stop_stops_the_selected_rows() {
+    let mut harness = with_selected(&["aa", "cc"]);
+
+    click(&mut harness, "Stop");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::Op(Op::Stop(hashes(&["aa", "cc"])))]
+    );
+}
+
+#[test]
+fn remove_asks_before_deleting_the_selected_rows() {
+    let mut harness = with_selected(&["aa", "bb"]);
+
+    click(&mut harness, "Remove");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::AskDelete(hashes(&["aa", "bb"]))]
+    );
+}
+
+#[test]
+fn resume_is_off_while_no_selected_row_is_stopped() {
+    let mut harness = with_selected(&["aa", "bb"]);
+
+    assert!(
+        harness
+            .get_by_label("Resume")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(!harness.get_by_label("Stop").accesskit_node().is_disabled());
+    click(&mut harness, "Resume");
+
+    assert_eq!(harness.state().actions, []);
+}
+
+#[test]
+fn stop_is_off_while_every_selected_row_is_stopped() {
+    let mut harness = with_selected(&["cc"]);
+
+    assert!(harness.get_by_label("Stop").accesskit_node().is_disabled());
+    assert!(
+        !harness
+            .get_by_label("Resume")
+            .accesskit_node()
+            .is_disabled()
+    );
+    click(&mut harness, "Stop");
+
+    assert_eq!(harness.state().actions, []);
+}
+
+#[test]
+fn a_selected_row_the_search_hides_is_left_alone() {
+    let mut vm = three_rows();
+    vm.selection = set(&["aa", "bb"]);
+    vm.search = "alp".into();
+    let mut harness = toolbar(vm);
+    harness.run();
+
+    click(&mut harness, "Remove");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::AskDelete(hashes(&["aa"]))]
+    );
+}
+
 const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
 
 fn paste(harness: &mut Harness<'static, Frame>, text: &str) {
