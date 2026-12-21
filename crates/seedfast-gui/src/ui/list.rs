@@ -279,9 +279,7 @@ fn lead(ui: &mut Ui, column: usize) {
 /// the torrent, Space starts or stops, Delete asks to delete, the arrows
 /// move the selection.
 fn keys(ui: &Ui, vm: &ViewModel, order: &[&str], actions: &mut Vec<Action>) {
-    let covered =
-        vm.detail.is_some() || vm.add.is_some() || vm.deleting.is_some() || vm.settings.is_some();
-    if covered || ui.memory(|memory| memory.focused().is_some()) {
+    if vm.covered() || ui.memory(|memory| memory.focused().is_some()) {
         return;
     }
     let pressed = |key: Key| ui.input(|input| input.key_pressed(key));

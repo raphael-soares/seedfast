@@ -440,93 +440,146 @@ fn the_add_button_asks_to_add_a_torrent() {
     assert_eq!(harness.state().actions, [Action::OpenAdd]);
 }
 
-fn with_selected(hashes: &[&str]) -> Harness<'static, Frame> {
-    let mut vm = three_rows();
-    vm.selection = set(hashes);
-    let mut harness = toolbar(vm);
-    harness.run();
-    harness
-}
-
-fn click(harness: &mut Harness<'static, Frame>, label: &str) {
-    harness.get_by_label(label).click();
-    harness.run();
-}
-
 #[test]
-fn the_toolbar_acts_on_rows_only_while_some_are_selected() {
-    let harness = with_selected(&[]);
+fn the_header_has_no_buttons_for_the_selection() {
+    let mut vm = three_rows();
+    vm.selection = set(&["aa", "cc"]);
+    let mut harness = toolbar(vm);
+
+    harness.run();
 
     for label in ["Resume", "Stop", "Remove"] {
         assert!(harness.query_by_label(label).is_none(), "{label}");
     }
 }
 
-#[test]
-fn resume_starts_the_selected_rows() {
-    let mut harness = with_selected(&["aa", "cc"]);
+fn search_field<'a>(harness: &'a Harness<'static, Frame>) -> Option<egui_kittest::Node<'a>> {
+    harness.query_by_role_and_label(Role::TextInput, "Search")
+}
 
-    click(&mut harness, "Resume");
+fn type_over(harness: &mut Harness<'static, Frame>, text: &str) {
+    harness.event(egui::Event::Text(text.to_owned()));
+    harness.run();
+}
+
+fn searches(actions: &[Action]) -> Vec<&str> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Search(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_search_is_a_button_until_it_is_asked_for() {
+    let mut harness = toolbar(three_rows());
+
+    harness.run();
+
+    harness.get_by_role_and_label(Role::Button, "Search");
+    assert!(search_field(&harness).is_none());
+}
+
+#[test]
+fn clicking_the_search_button_opens_the_field() {
+    let mut harness = toolbar(three_rows());
+
+    harness
+        .get_by_role_and_label(Role::Button, "Search")
+        .click();
+    harness.run();
+    search_field(&harness).unwrap().type_text("br");
+    harness.run();
 
     assert_eq!(
-        harness.state().actions,
-        [Action::Op(Op::Start(hashes(&["aa", "cc"])))]
+        harness.state().actions.last(),
+        Some(&Action::Search("br".into()))
     );
 }
 
 #[test]
-fn stop_stops_the_selected_rows() {
-    let mut harness = with_selected(&["aa", "cc"]);
+fn ctrl_f_opens_the_search_field() {
+    let mut harness = window(three_rows());
 
-    click(&mut harness, "Stop");
+    harness.key_press_modifiers(Modifiers::COMMAND, egui::Key::F);
+    harness.run();
+
+    assert!(search_field(&harness).is_some());
+}
+
+#[test]
+fn typing_over_the_list_searches_for_what_was_typed() {
+    let mut harness = window(three_rows());
+
+    type_over(&mut harness, "b");
+
+    assert_eq!(harness.state().actions, [Action::Search("b".into())]);
+    assert!(search_field(&harness).is_some());
+}
+
+#[test]
+fn typing_under_a_dialog_does_not_search() {
+    let mut vm = three_rows();
+    vm.deleting = Some(hashes(&["bb"]));
+    let mut harness = window(vm);
+
+    type_over(&mut harness, "b");
+
+    assert_eq!(searches(&harness.state().actions), [] as [&str; 0]);
+}
+
+#[test]
+fn space_over_the_list_does_not_search() {
+    let mut harness = window(three_rows());
+
+    type_over(&mut harness, " ");
+
+    assert_eq!(searches(&harness.state().actions), [] as [&str; 0]);
+}
+
+#[test]
+fn a_set_search_keeps_the_field_open() {
+    let mut vm = three_rows();
+    vm.search = "br".into();
+    let mut harness = toolbar(vm);
+
+    harness.run();
+
+    assert!(search_field(&harness).is_some());
+}
+
+#[test]
+fn escape_empties_the_search() {
+    let mut vm = three_rows();
+    vm.search = "br".into();
+    let mut harness = toolbar(vm);
+    search_field(&harness).unwrap().focus();
+    harness.run();
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
 
     assert_eq!(
-        harness.state().actions,
-        [Action::Op(Op::Stop(hashes(&["aa", "cc"])))]
+        harness.state().actions.last(),
+        Some(&Action::Search(String::new()))
     );
 }
 
 #[test]
-fn remove_asks_before_deleting_the_selected_rows() {
-    let mut harness = with_selected(&["aa", "bb"]);
+fn an_empty_search_field_closes_when_it_loses_the_keyboard() {
+    let mut harness = toolbar(three_rows());
+    harness
+        .get_by_role_and_label(Role::Button, "Search")
+        .click();
+    harness.run();
 
-    click(&mut harness, "Remove");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
 
-    assert_eq!(
-        harness.state().actions,
-        [Action::AskDelete(hashes(&["aa", "bb"]))]
-    );
-}
-
-#[test]
-fn resume_is_off_while_no_selected_row_is_stopped() {
-    let mut harness = with_selected(&["aa", "bb"]);
-
-    assert!(
-        harness
-            .get_by_label("Resume")
-            .accesskit_node()
-            .is_disabled()
-    );
-    assert!(!harness.get_by_label("Stop").accesskit_node().is_disabled());
-    click(&mut harness, "Resume");
-
-    assert_eq!(harness.state().actions, []);
-}
-
-#[test]
-fn stop_is_off_while_every_selected_row_is_stopped() {
-    let mut harness = with_selected(&["cc"]);
-
-    assert!(harness.get_by_label("Stop").accesskit_node().is_disabled());
-    assert!(
-        !harness
-            .get_by_label("Resume")
-            .accesskit_node()
-            .is_disabled()
-    );
-    click(&mut harness, "Stop");
-
+    harness.get_by_role_and_label(Role::Button, "Search");
+    assert!(search_field(&harness).is_none());
     assert_eq!(harness.state().actions, []);
 }
 
@@ -535,10 +588,10 @@ fn a_selected_row_the_search_hides_is_left_alone() {
     let mut vm = three_rows();
     vm.selection = set(&["aa", "bb"]);
     vm.search = "alp".into();
-    let mut harness = toolbar(vm);
-    harness.run();
+    let mut harness = list(vm);
 
-    click(&mut harness, "Remove");
+    harness.key_press(egui::Key::Delete);
+    harness.run();
 
     assert_eq!(
         harness.state().actions,
@@ -574,7 +627,9 @@ fn pasted_text_that_is_no_magnet_is_left_alone() {
 #[test]
 fn a_magnet_pasted_in_the_search_field_stays_there() {
     let mut harness = window(three_rows());
-    harness.get_by_label("Search").click();
+    harness
+        .get_by_role_and_label(Role::Button, "Search")
+        .click();
     harness.run();
 
     paste(&mut harness, MAGNET);
@@ -596,10 +651,12 @@ fn a_magnet_pasted_under_a_dialog_is_left_alone() {
 #[test]
 fn typing_in_the_search_field_emits_the_text() {
     let mut harness = toolbar(three_rows());
-    let field = harness.get_by_label("Search");
-    field.click();
-    field.type_text("br");
+    harness
+        .get_by_role_and_label(Role::Button, "Search")
+        .click();
+    harness.run();
 
+    search_field(&harness).unwrap().type_text("br");
     harness.run();
 
     assert_eq!(

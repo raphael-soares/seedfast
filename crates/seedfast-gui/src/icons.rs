@@ -43,6 +43,7 @@ fastframe_icons::icons! {
         Refresh => lucide "refresh-cw",
         RotateCcw => "rotate-ccw",
         ScrollText => "scroll-text",
+        Search => lucide "search",
         Server => "server",
         Sliders => "sliders-horizontal",
         Settings => lucide "settings",

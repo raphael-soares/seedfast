@@ -1,13 +1,12 @@
-//! The bar above the list: what the list shows, what to do with the
-//! selected rows, the search and the add button.
+//! The bar above the list: what the list shows, the search and the add
+//! button.
 
-use egui::{Align, Frame, Label, Layout, Margin, RichText, Ui};
+use egui::{Align, Frame, Id, Key, Label, Layout, Margin, Modifiers, RichText, Ui};
 use seedfast_core::model::Filter;
 
 use super::sidebar;
 use super::widgets::{icon_button, inline_error, inline_field};
 use super::{Action, ViewModel};
-use crate::backend::Op;
 use crate::icons::Icon;
 use crate::theme::{self, space};
 
@@ -15,10 +14,8 @@ const SEARCH_WIDTH: f32 = 180.0;
 const HEIGHT: f32 = 48.0;
 
 pub const ADD: &str = "Add Torrent…";
-pub const RESUME: &str = "Resume";
-pub const STOP: &str = "Stop";
-pub const REMOVE: &str = "Remove";
 pub const SEARCH: &str = "Search";
+pub const OPEN_SEARCH: &str = SEARCH;
 pub const DISMISS: &str = "Dismiss";
 
 #[must_use]
@@ -76,11 +73,7 @@ fn controls(ui: &mut Ui, vm: &ViewModel, actions: &mut Vec<Action>) {
                 actions.push(Action::OpenAdd);
             }
         });
-        let mut text = vm.search.clone();
-        if inline_field(ui, SEARCH, &mut text, SEARCH, SEARCH_WIDTH).changed() {
-            actions.push(Action::Search(text));
-        }
-        selection_buttons(ui, vm, actions);
+        search(ui, vm, actions);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.add(
                 Label::new(
@@ -94,27 +87,74 @@ fn controls(ui: &mut Ui, vm: &ViewModel, actions: &mut Vec<Action>) {
     });
 }
 
-/// Resume, Stop and Remove for the selected rows, read left to right in a
-/// layout that runs right to left; nothing without a selection.
-fn selection_buttons(ui: &mut Ui, vm: &ViewModel, actions: &mut Vec<Action>) {
-    let selected = vm.selected();
-    if selected.is_empty() {
-        return;
-    }
-    let stopped = selected.iter().filter(|t| t.state.is_stopped()).count();
-    let hashes = || selected.iter().map(|t| t.hash.clone()).collect::<Vec<_>>();
-    ui.add_space(space::S);
-    if icon_button(ui, Icon::Trash, REMOVE).clicked() {
-        actions.push(Action::AskDelete(hashes()));
-    }
-    ui.add_enabled_ui(stopped < selected.len(), |ui| {
-        if icon_button(ui, Icon::Square, STOP).clicked() {
-            actions.push(Action::Op(Op::Stop(hashes())));
+/// Where the search stands between frames. `Opening` is an open field that
+/// has yet to take the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Search {
+    Button,
+    Opening,
+    Open,
+}
+
+/// A button until it is clicked, Ctrl+F is pressed or a letter or digit is
+/// typed with the keyboard free; a field from then on, for as long as it
+/// holds the keyboard or a text.
+fn search(ui: &mut Ui, vm: &ViewModel, actions: &mut Vec<Action>) {
+    let id = Id::new("seedfast-search");
+    let mut state = ui
+        .data(|data| data.get_temp::<Search>(id))
+        .unwrap_or(Search::Button);
+    let mut text = vm.search.clone();
+    if !vm.covered() {
+        if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
+            state = Search::Opening;
+        } else if let Some(typed) = typed(ui) {
+            text.push_str(&typed);
+            actions.push(Action::Search(text.clone()));
+            state = Search::Opening;
         }
-    });
-    ui.add_enabled_ui(stopped > 0, |ui| {
-        if icon_button(ui, Icon::Play, RESUME).clicked() {
-            actions.push(Action::Op(Op::Start(hashes())));
+    }
+    if state == Search::Button && text.is_empty() {
+        if icon_button(ui, Icon::Search, OPEN_SEARCH).clicked() {
+            state = Search::Opening;
+            ui.ctx().request_repaint();
         }
+    } else {
+        let field = inline_field(ui, SEARCH, &mut text, SEARCH, SEARCH_WIDTH);
+        if field.changed() {
+            actions.push(Action::Search(text.clone()));
+        }
+        if state == Search::Opening {
+            field.request_focus();
+        }
+        let escaped = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape));
+        if escaped && !text.is_empty() {
+            actions.push(Action::Search(String::new()));
+        }
+        state = if escaped || (text.is_empty() && !field.has_focus()) {
+            Search::Button
+        } else {
+            Search::Open
+        };
+    }
+    ui.data_mut(|data| data.insert_temp(id, state));
+}
+
+/// What was typed this frame while no widget had the keyboard, when it
+/// starts with a letter or a digit.
+fn typed(ui: &Ui) -> Option<String> {
+    if ui.memory(|memory| memory.focused().is_some()) {
+        return None;
+    }
+    let text: String = ui.input(|input| {
+        input
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
     });
+    text.starts_with(char::is_alphanumeric).then_some(text)
 }
