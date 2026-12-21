@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/raphael-soares/seedfast/compare/v0.3.0...v0.3.1) (2026-12-21)
+
+
+### Bug fixes
+
+* **engine:** keep the modification time of complete files ([#8](https://github.com/raphael-soares/seedfast/issues/8)) ([102035d](https://github.com/raphael-soares/seedfast/commit/102035d1286de5d99bdc50683f279cd1fe02049f))
+
 ## [0.3.0](https://github.com/raphael-soares/seedfast/compare/v0.2.0...v0.3.0) (2026-12-21)
 
 
