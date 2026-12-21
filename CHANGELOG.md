@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/raphael-soares/seedfast/compare/v0.2.0...v0.3.0) (2026-12-21)
+
+
+### Features
+
+* import from qBittorrent in one click and add torrents in one dialog ([#7](https://github.com/raphael-soares/seedfast/issues/7)) ([1c1219d](https://github.com/raphael-soares/seedfast/commit/1c1219da951fc5049ef786d314b9459313b868dd))
+
 ## [0.2.0](https://github.com/raphael-soares/seedfast/compare/v0.1.0...v0.2.0) (2026-12-20)
 
 
