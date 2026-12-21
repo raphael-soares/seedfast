@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/raphael-soares/seedfast/compare/v0.3.1...v0.3.2) (2026-12-21)
+
+
+### Bug fixes
+
+* **ui:** drop the tracker list and the foot from the sidebar ([#11](https://github.com/raphael-soares/seedfast/issues/11)) ([4dfbd47](https://github.com/raphael-soares/seedfast/commit/4dfbd4785a96ee04f4844225f99e98e7a4de1c4b))
+
 ## [0.3.1](https://github.com/raphael-soares/seedfast/compare/v0.3.0...v0.3.1) (2026-12-21)
 
 
