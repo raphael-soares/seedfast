@@ -4,11 +4,9 @@
 use egui::{Direction, Id, Key, Modifiers, Ui};
 
 use super::menu::{self, Tone};
-use super::widgets::{icon_button, inline_field, removable_chip};
+use super::widgets::{filling_field, icon_button, removable_chip};
 use crate::icons::Icon;
 use crate::theme;
-
-const NEW_TAG_WIDTH: f32 = 180.0;
 
 /// The tooltip and accessible name of the + button.
 pub const ADD_TAG: &str = "Add Tag";
@@ -32,13 +30,14 @@ pub fn show(ui: &mut Ui, salt: &str, tags: &[String], known: &[String]) -> Optio
     }
 }
 
-/// The field for a tag not in use yet; the tag, once Enter confirms it. It
-/// takes the Enter, which would otherwise reach the sheet's default button.
+/// The field for a tag not in use yet, as wide as the menu it closes; the
+/// tag, once Enter confirms it. It takes the Enter, which would otherwise
+/// reach the sheet's default button.
 pub fn new_tag(ui: &mut Ui, id: Id) -> Option<String> {
     let mut entry = ui
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
-    let field = inline_field(ui, "New tag", &mut entry, "New tag…", NEW_TAG_WIDTH);
+    let field = filling_field(ui, "New tag", &mut entry, "New tag…");
     let submitted =
         field.lost_focus() && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
     let tag = entry.trim().to_owned();

@@ -274,22 +274,14 @@ impl ViewModel {
         rows
     }
 
-    /// The selected torrents among the ones the list shows, which is what
-    /// the toolbar acts on: a row the filter hides stays as it is.
+    /// A dialog or a sheet is over the list, which then leaves the keyboard
+    /// alone.
     #[must_use]
-    pub fn selected(&self) -> Vec<&Torrent> {
-        let Some(snapshot) = &self.snapshot else {
-            return Vec::new();
-        };
-        if self.selection.is_empty() {
-            return Vec::new();
-        }
-        let needle = self.search.trim().to_lowercase();
-        snapshot
-            .torrents
-            .iter()
-            .filter(|t| self.selection.contains(&t.hash) && self.shows(t, &needle))
-            .collect()
+    pub fn covered(&self) -> bool {
+        self.add.is_some()
+            || self.detail.is_some()
+            || self.settings.is_some()
+            || self.deleting.is_some()
     }
 
     /// `needle` is the search text, trimmed and in lowercase.
@@ -426,10 +418,8 @@ pub fn root(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
 /// The magnet of a paste that no field took, while the list is the only
 /// thing on screen.
 fn pasted_magnet(ui: &Ui, vm: &ViewModel) -> Option<String> {
-    let covered =
-        vm.add.is_some() || vm.detail.is_some() || vm.settings.is_some() || vm.deleting.is_some();
     let online = vm.snapshot.is_some() && vm.engine_failed.is_none();
-    if covered || !online || ui.ctx().text_edit_focused() {
+    if vm.covered() || !online || ui.ctx().text_edit_focused() {
         return None;
     }
     ui.input(|input| {

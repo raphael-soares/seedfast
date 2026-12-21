@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use common::{Frame, harness, qbittorrent, torrent, view_model};
 use egui::Modifiers;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use seedfast_core::model::{Filter, State, StateFilter, Torrent};
@@ -167,6 +168,51 @@ fn uncategorized_shows_only_while_a_torrent_has_no_category() {
 }
 
 #[test]
+fn a_torrent_seeding_with_nobody_downloading_reads_seeding() {
+    let mut harness = list(view_model(
+        vec![torrent("aa", "Alpha", State::StalledUp)],
+        &[],
+    ));
+
+    harness.run();
+
+    harness.get_by_label("Seeding");
+    assert!(harness.query_by_label("Seeding, idle").is_none());
+}
+
+#[test]
+fn a_download_that_is_not_moving_says_so_in_place_of_the_bar() {
+    let mut harness = list(view_model(
+        vec![torrent("aa", "Alpha", State::StalledDl)],
+        &[],
+    ));
+
+    harness.run();
+
+    harness.get_by_role_and_label(Role::Label, "Stalled");
+    harness.get_by_label("40%");
+    assert!(harness.query_by_role(Role::ProgressIndicator).is_none());
+}
+
+#[test]
+fn a_narrow_status_cell_leaves_the_percent_out_whole() {
+    let mut harness = list(view_model(
+        vec![
+            torrent("aa", "Alpha", State::StalledDl),
+            torrent("bb", "Bravo", State::Downloading),
+        ],
+        &[],
+    ));
+    harness.set_size(egui::vec2(560.0, 400.0));
+
+    harness.run();
+
+    harness.get_by_role_and_label(Role::Label, "Stalled");
+    harness.get_by_role(Role::ProgressIndicator);
+    assert!(harness.query_by_label("40%").is_none());
+}
+
+#[test]
 fn status_lists_only_the_states_some_torrent_is_in() {
     let mut harness = sidebar(three_rows());
 
@@ -181,6 +227,57 @@ fn status_lists_only_the_states_some_torrent_is_in() {
         harness.state().actions,
         [Action::SelectFilter(Filter::State(StateFilter::Stopped))]
     );
+}
+
+fn all_seeding() -> ViewModel {
+    view_model(
+        vec![
+            torrent("aa", "Alpha", State::Uploading),
+            torrent("bb", "Bravo", State::StalledUp),
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn status_hides_while_every_torrent_seeds() {
+    let mut harness = sidebar(all_seeding());
+
+    harness.run();
+
+    assert!(harness.query_by_label("Status").is_none());
+    assert!(harness.query_by_label("Seeding").is_none());
+}
+
+#[test]
+fn status_stays_while_its_filter_is_the_one_chosen() {
+    let mut vm = all_seeding();
+    vm.filter = Filter::State(StateFilter::Seeding);
+    let mut harness = sidebar(vm);
+
+    harness.run();
+
+    harness.get_by_label("Status");
+    harness.get_by_label("Seeding");
+}
+
+#[test]
+fn status_comes_back_once_a_torrent_stops_seeding() {
+    let mut vm = all_seeding();
+    vm.snapshot = view_model(
+        vec![
+            torrent("aa", "Alpha", State::Uploading),
+            torrent("bb", "Bravo", State::StoppedUp),
+        ],
+        &[],
+    )
+    .snapshot;
+    let mut harness = sidebar(vm);
+
+    harness.run();
+
+    harness.get_by_label("Status");
+    harness.get_by_label("Stopped");
 }
 
 #[test]
@@ -412,93 +509,146 @@ fn the_add_button_asks_to_add_a_torrent() {
     assert_eq!(harness.state().actions, [Action::OpenAdd]);
 }
 
-fn with_selected(hashes: &[&str]) -> Harness<'static, Frame> {
-    let mut vm = three_rows();
-    vm.selection = set(hashes);
-    let mut harness = toolbar(vm);
-    harness.run();
-    harness
-}
-
-fn click(harness: &mut Harness<'static, Frame>, label: &str) {
-    harness.get_by_label(label).click();
-    harness.run();
-}
-
 #[test]
-fn the_toolbar_acts_on_rows_only_while_some_are_selected() {
-    let harness = with_selected(&[]);
+fn the_header_has_no_buttons_for_the_selection() {
+    let mut vm = three_rows();
+    vm.selection = set(&["aa", "cc"]);
+    let mut harness = toolbar(vm);
+
+    harness.run();
 
     for label in ["Resume", "Stop", "Remove"] {
         assert!(harness.query_by_label(label).is_none(), "{label}");
     }
 }
 
-#[test]
-fn resume_starts_the_selected_rows() {
-    let mut harness = with_selected(&["aa", "cc"]);
+fn search_field<'a>(harness: &'a Harness<'static, Frame>) -> Option<egui_kittest::Node<'a>> {
+    harness.query_by_role_and_label(Role::TextInput, "Search")
+}
 
-    click(&mut harness, "Resume");
+fn type_over(harness: &mut Harness<'static, Frame>, text: &str) {
+    harness.event(egui::Event::Text(text.to_owned()));
+    harness.run();
+}
+
+fn searches(actions: &[Action]) -> Vec<&str> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Search(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_search_is_a_button_until_it_is_asked_for() {
+    let mut harness = toolbar(three_rows());
+
+    harness.run();
+
+    harness.get_by_role_and_label(Role::Button, "Search");
+    assert!(search_field(&harness).is_none());
+}
+
+#[test]
+fn clicking_the_search_button_opens_the_field() {
+    let mut harness = toolbar(three_rows());
+
+    harness
+        .get_by_role_and_label(Role::Button, "Search")
+        .click();
+    harness.run();
+    search_field(&harness).unwrap().type_text("br");
+    harness.run();
 
     assert_eq!(
-        harness.state().actions,
-        [Action::Op(Op::Start(hashes(&["aa", "cc"])))]
+        harness.state().actions.last(),
+        Some(&Action::Search("br".into()))
     );
 }
 
 #[test]
-fn stop_stops_the_selected_rows() {
-    let mut harness = with_selected(&["aa", "cc"]);
+fn ctrl_f_opens_the_search_field() {
+    let mut harness = window(three_rows());
 
-    click(&mut harness, "Stop");
+    harness.key_press_modifiers(Modifiers::COMMAND, egui::Key::F);
+    harness.run();
+
+    assert!(search_field(&harness).is_some());
+}
+
+#[test]
+fn typing_over_the_list_searches_for_what_was_typed() {
+    let mut harness = window(three_rows());
+
+    type_over(&mut harness, "b");
+
+    assert_eq!(harness.state().actions, [Action::Search("b".into())]);
+    assert!(search_field(&harness).is_some());
+}
+
+#[test]
+fn typing_under_a_dialog_does_not_search() {
+    let mut vm = three_rows();
+    vm.deleting = Some(hashes(&["bb"]));
+    let mut harness = window(vm);
+
+    type_over(&mut harness, "b");
+
+    assert_eq!(searches(&harness.state().actions), [] as [&str; 0]);
+}
+
+#[test]
+fn space_over_the_list_does_not_search() {
+    let mut harness = window(three_rows());
+
+    type_over(&mut harness, " ");
+
+    assert_eq!(searches(&harness.state().actions), [] as [&str; 0]);
+}
+
+#[test]
+fn a_set_search_keeps_the_field_open() {
+    let mut vm = three_rows();
+    vm.search = "br".into();
+    let mut harness = toolbar(vm);
+
+    harness.run();
+
+    assert!(search_field(&harness).is_some());
+}
+
+#[test]
+fn escape_empties_the_search() {
+    let mut vm = three_rows();
+    vm.search = "br".into();
+    let mut harness = toolbar(vm);
+    search_field(&harness).unwrap().focus();
+    harness.run();
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
 
     assert_eq!(
-        harness.state().actions,
-        [Action::Op(Op::Stop(hashes(&["aa", "cc"])))]
+        harness.state().actions.last(),
+        Some(&Action::Search(String::new()))
     );
 }
 
 #[test]
-fn remove_asks_before_deleting_the_selected_rows() {
-    let mut harness = with_selected(&["aa", "bb"]);
+fn an_empty_search_field_closes_when_it_loses_the_keyboard() {
+    let mut harness = toolbar(three_rows());
+    harness
+        .get_by_role_and_label(Role::Button, "Search")
+        .click();
+    harness.run();
 
-    click(&mut harness, "Remove");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
 
-    assert_eq!(
-        harness.state().actions,
-        [Action::AskDelete(hashes(&["aa", "bb"]))]
-    );
-}
-
-#[test]
-fn resume_is_off_while_no_selected_row_is_stopped() {
-    let mut harness = with_selected(&["aa", "bb"]);
-
-    assert!(
-        harness
-            .get_by_label("Resume")
-            .accesskit_node()
-            .is_disabled()
-    );
-    assert!(!harness.get_by_label("Stop").accesskit_node().is_disabled());
-    click(&mut harness, "Resume");
-
-    assert_eq!(harness.state().actions, []);
-}
-
-#[test]
-fn stop_is_off_while_every_selected_row_is_stopped() {
-    let mut harness = with_selected(&["cc"]);
-
-    assert!(harness.get_by_label("Stop").accesskit_node().is_disabled());
-    assert!(
-        !harness
-            .get_by_label("Resume")
-            .accesskit_node()
-            .is_disabled()
-    );
-    click(&mut harness, "Stop");
-
+    harness.get_by_role_and_label(Role::Button, "Search");
+    assert!(search_field(&harness).is_none());
     assert_eq!(harness.state().actions, []);
 }
 
@@ -507,10 +657,10 @@ fn a_selected_row_the_search_hides_is_left_alone() {
     let mut vm = three_rows();
     vm.selection = set(&["aa", "bb"]);
     vm.search = "alp".into();
-    let mut harness = toolbar(vm);
-    harness.run();
+    let mut harness = list(vm);
 
-    click(&mut harness, "Remove");
+    harness.key_press(egui::Key::Delete);
+    harness.run();
 
     assert_eq!(
         harness.state().actions,
@@ -546,7 +696,9 @@ fn pasted_text_that_is_no_magnet_is_left_alone() {
 #[test]
 fn a_magnet_pasted_in_the_search_field_stays_there() {
     let mut harness = window(three_rows());
-    harness.get_by_label("Search").click();
+    harness
+        .get_by_role_and_label(Role::Button, "Search")
+        .click();
     harness.run();
 
     paste(&mut harness, MAGNET);
@@ -568,10 +720,12 @@ fn a_magnet_pasted_under_a_dialog_is_left_alone() {
 #[test]
 fn typing_in_the_search_field_emits_the_text() {
     let mut harness = toolbar(three_rows());
-    let field = harness.get_by_label("Search");
-    field.click();
-    field.type_text("br");
+    harness
+        .get_by_role_and_label(Role::Button, "Search")
+        .click();
+    harness.run();
 
+    search_field(&harness).unwrap().type_text("br");
     harness.run();
 
     assert_eq!(
@@ -719,23 +873,54 @@ fn the_row_menu_sets_a_category_from_the_known_ones() {
     );
 }
 
-#[test]
-fn the_row_menu_adds_a_known_tag_and_removes_one_the_row_has() {
-    let tagged = Torrent {
-        tags: vec!["keep".into()],
-        ..torrent("aa", "Alpha", State::Downloading)
-    };
-    let other = Torrent {
-        tags: vec!["new".into()],
-        ..torrent("bb", "Bravo", State::Downloading)
-    };
-    let mut harness = list(view_model(vec![tagged, other], &[]));
-
+/// Alpha has "keep", Bravo has "new"; the menu is open on Alpha's tag page.
+fn tag_page() -> Harness<'static, Frame> {
+    let mut harness = list(view_model(
+        vec![tagged("aa", "Alpha", "keep"), tagged("bb", "Bravo", "new")],
+        &[],
+    ));
     harness.get_by_label("Alpha").click_secondary();
     harness.run();
     harness.get_by_label("Tags…").click();
     harness.run();
-    harness.get_by_label("Remove keep").click();
+    harness
+}
+
+#[test]
+fn the_tag_page_is_as_wide_as_the_menu() {
+    let mut harness = list(three_rows());
+    harness.get_by_label("Alpha").click_secondary();
+    harness.run();
+    harness.get_by_label("Tags…").click();
+    harness.run();
+
+    let back = harness.get_by_label("Back").rect();
+    let field = harness.get_by_label("New tag").rect();
+    assert!(back.width() <= 220.0, "{back:?}");
+    assert!(field.left() > back.left() && field.right() < back.right());
+    assert!(field.width() > back.width() - 24.0, "{field:?} {back:?}");
+}
+
+#[test]
+fn the_tag_page_keeps_its_width_while_it_stays_open() {
+    let mut harness = list(three_rows());
+    harness.get_by_label("Alpha").click_secondary();
+    harness.run();
+    harness.get_by_label("Tags…").click();
+    harness.run();
+    let before = harness.get_by_label("Back").rect().width();
+
+    harness.run_steps(30);
+
+    let after = harness.get_by_label("Back").rect().width();
+    assert!((after - before).abs() < 0.5, "{before} became {after}");
+}
+
+#[test]
+fn the_row_menu_takes_off_a_tag_the_row_has() {
+    let mut harness = tag_page();
+
+    harness.get_by_label("keep").click();
     harness.run();
 
     assert_eq!(
@@ -745,6 +930,24 @@ fn the_row_menu_adds_a_known_tag_and_removes_one_the_row_has() {
             tags: set(&["keep"]),
         }))
     );
+    assert!(harness.query_by_label("Back").is_none());
+}
+
+#[test]
+fn the_row_menu_adds_a_tag_the_row_lacks() {
+    let mut harness = tag_page();
+
+    harness.get_by_label("new").click();
+    harness.run();
+
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&Action::Op(Op::AddTags {
+            hashes: hashes(&["aa"]),
+            tags: set(&["new"]),
+        }))
+    );
+    assert!(harness.query_by_label("Back").is_none());
 }
 
 #[test]
@@ -861,6 +1064,21 @@ fn column_names(actions: &[Action]) -> Vec<Column> {
 }
 
 #[test]
+fn every_column_stays_inside_the_window() {
+    let mut vm = three_rows();
+    vm.columns = Column::ALL.to_vec();
+    let mut harness = list(vm);
+
+    harness.run();
+
+    let widest = harness
+        .query_all_by_role(Role::Label)
+        .map(|label| label.rect().right())
+        .fold(0.0, f32::max);
+    assert!(widest > 0.0 && widest <= 900.0, "{widest}");
+}
+
+#[test]
 fn column_order_persists() {
     let mut harness = list(three_rows());
 
@@ -871,7 +1089,7 @@ fn column_order_persists() {
 
     let columns = column_names(&harness.state().actions);
     let mut expected = Column::DEFAULT.to_vec();
-    expected.swap(5, 6);
+    expected.swap(4, 5);
     assert_eq!(columns, expected);
 }
 
