@@ -7,11 +7,13 @@ use std::sync::Arc;
 use common::{Frame, harness, qbittorrent, view_model};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use seedfast_core::config::Config;
 use seedfast_core::import::ImportReport;
+use seedfast_gui::theme::ThemeChoice;
 use seedfast_gui::ui::{
-    self, Action, FolderPurpose, ImportView, SettingsPane, SettingsView, ViewModel, settings,
+    self, Action, FolderPurpose, ImportView, SettingsPane, SettingsView, ThemeFiles, ViewModel,
+    settings,
 };
 
 fn open(settings_view: SettingsView) -> Harness<'static, Frame> {
@@ -292,5 +294,98 @@ fn settings_stay_editable_after_the_engine_failed_to_start() {
     assert_eq!(
         harness.state().actions,
         [Action::SaveConfig(Box::new(expected))]
+    );
+}
+
+fn appearance(theme: ThemeChoice, files: ThemeFiles) -> ViewModel {
+    ViewModel {
+        config: Some(Config::default()),
+        settings: Some(pane(SettingsPane::Appearance)),
+        theme,
+        themes: Arc::new(files),
+        ..view_model(Vec::new(), &[])
+    }
+}
+
+fn theme_files(names: &[&str]) -> ThemeFiles {
+    ThemeFiles {
+        names: names.iter().map(|name| (*name).to_owned()).collect(),
+        errors: Vec::new(),
+    }
+}
+
+fn choose_theme(harness: &mut Harness<'static, Frame>, label: &str) {
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Theme")
+        .click();
+    harness.run_steps(5);
+    harness.get_by_label(label).click();
+    harness.run_steps(5);
+}
+
+#[test]
+fn choosing_a_theme_asks_for_it() {
+    let mut harness = show(appearance(ThemeChoice::System, theme_files(&[])));
+
+    choose_theme(&mut harness, "Dark");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::SetTheme(ThemeChoice::Dark)]
+    );
+}
+
+#[test]
+fn a_theme_file_is_offered_by_its_name() {
+    let files = theme_files(&["noctalia.json"]);
+    let mut harness = show(appearance(ThemeChoice::System, files));
+
+    choose_theme(&mut harness, "Noctalia");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::SetTheme(ThemeChoice::Named("noctalia.json".into()))]
+    );
+}
+
+#[test]
+fn a_theme_whose_file_is_gone_shows_system() {
+    let gone = ThemeChoice::Named("noctalia.json".into());
+    let harness = show(appearance(gone, theme_files(&[])));
+
+    let combo = harness.get_by_role_and_label(Role::ComboBox, "Theme");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("System"));
+}
+
+#[test]
+fn theme_files_that_fail_are_listed() {
+    let files = ThemeFiles {
+        names: Vec::new(),
+        errors: vec![
+            "broken.json: expected value at line 1 column 1".to_owned(),
+            "old.json: missing field `window`".to_owned(),
+        ],
+    };
+    let harness = show(appearance(ThemeChoice::System, files));
+
+    harness.get_by_label("broken.json: expected value at line 1 column 1");
+    harness.get_by_label("old.json: missing field `window`");
+}
+
+#[test]
+fn the_theme_can_be_chosen_while_the_engine_is_down() {
+    let vm = ViewModel {
+        snapshot: None,
+        engine_failed: Some("The listen port is in use".to_owned()),
+        config: None,
+        ..appearance(ThemeChoice::System, theme_files(&[]))
+    };
+    let mut harness = show(vm);
+
+    choose_theme(&mut harness, "Light");
+
+    assert_eq!(
+        harness.state().actions,
+        [Action::SetTheme(ThemeChoice::Light)]
     );
 }

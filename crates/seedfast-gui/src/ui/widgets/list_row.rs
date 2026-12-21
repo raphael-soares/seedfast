@@ -9,19 +9,25 @@ use super::{focus_ring, palette_of};
 /// a two-line row, see `theme::size::LIST_ROW_HEIGHT`). The response senses
 /// clicks on the row; widgets inside keep their own clicks.
 pub fn list_row(ui: &mut Ui, height: f32, content: impl FnOnce(&mut Ui)) -> egui::Response {
+    let response = plain_row(ui, height, content);
+    if ui.is_rect_visible(response.rect) {
+        ui.painter().hline(
+            response.rect.x_range(),
+            response.rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, palette_of(ui).outline),
+        );
+    }
+    response
+}
+
+/// `list_row` without the divider.
+pub fn plain_row(ui: &mut Ui, height: f32, content: impl FnOnce(&mut Ui)) -> egui::Response {
     let palette = palette_of(ui);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
-    if ui.is_rect_visible(rect) {
-        if response.hovered() {
-            ui.painter()
-                .rect_filled(rect, f32::from(radius::CARD), palette.surface_hover);
-        }
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom() - 0.5,
-            egui::Stroke::new(1.0, palette.outline),
-        );
+    if ui.is_rect_visible(rect) && response.hovered() {
+        ui.painter()
+            .rect_filled(rect, f32::from(radius::CARD), palette.surface_hover);
     }
     let mut child = ui.new_child(
         UiBuilder::new()

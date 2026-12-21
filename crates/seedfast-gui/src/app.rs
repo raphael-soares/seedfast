@@ -24,18 +24,15 @@ use crate::gui_state::{Column, GuiState};
 use crate::instance::{Inbox, Request};
 use crate::notify::Notifier;
 use crate::snapshot::Snapshot;
-use crate::theme::{self, Palette, ThemeChoice, Themes};
+use crate::theme::{self, Palette, Themes};
 use crate::tray::{Tray, TrayAction};
 use crate::ui::{
     self, Action, AddAction, AddView, DetailView, FolderPurpose, ImportView, InspectState,
-    LogLevel, LogLine, SettingsView, ViewModel, format,
+    LogLevel, LogLine, SettingsView, ThemeFiles, ViewModel, format,
 };
 
 const APP_ID: &str = "seedfast-gui";
 const TITLE: &str = "Torrents";
-/// The palette file the Noctalia template writes. Without it, the built-in
-/// palette that matches the desktop's light or dark preference.
-const THEME_FILE: &str = "noctalia.json";
 /// A change to the window's state is saved this long after the last one.
 const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// The idle pause while the window is hidden (the waker ends it early).
@@ -97,6 +94,7 @@ pub struct App {
     gui_dirty_since: Option<Instant>,
     geometry: Geometry,
     themes: Themes,
+    theme_files: Arc<ThemeFiles>,
     /// The desktop's colour scheme once the portal has answered.
     system_dark: Option<bool>,
     installed: Option<Palette>,
@@ -154,6 +152,7 @@ impl App {
         if tray.is_none() {
             log::warn!("no tray item: closing the window will minimize it");
         }
+        let themes = Themes::load(&paths.themes_dir());
         Ok(Self {
             backend,
             inbox,
@@ -163,7 +162,8 @@ impl App {
             gui,
             home: paths.home.clone(),
             gui_dirty_since: None,
-            themes: Themes::load(&paths.themes_dir()),
+            theme_files: Arc::new(ThemeFiles::of(&themes)),
+            themes,
             system_dark: None,
             installed: None,
             snapshot: None,
@@ -206,14 +206,15 @@ impl App {
     }
 
     fn palette(&self) -> Palette {
-        *self.themes.resolve(
-            &ThemeChoice::Named(THEME_FILE.to_owned()),
-            self.system_dark.unwrap_or(true),
-        )
+        *self
+            .themes
+            .resolve(&self.gui.theme, self.system_dark.unwrap_or(true))
     }
 
     fn view_model(&self) -> ViewModel {
         ViewModel {
+            theme: self.gui.theme.clone(),
+            themes: Arc::clone(&self.theme_files),
             snapshot: self.snapshot.clone(),
             engine_failed: self.engine_failed.clone(),
             error: self.error.clone(),
@@ -353,7 +354,10 @@ impl App {
                 self.error = Some(text);
             }
             Event::SystemDark(dark) => self.system_dark = Some(dark),
-            Event::Themes(themes) => self.themes = themes,
+            Event::Themes(themes) => {
+                self.theme_files = Arc::new(ThemeFiles::of(&themes));
+                self.themes = themes;
+            }
             Event::Terminate => self.actions.push(Action::Quit),
         }
     }
@@ -593,6 +597,10 @@ impl App {
                 if let Some(settings) = &mut self.settings {
                     settings.pane = pane;
                 }
+            }
+            Action::SetTheme(choice) => {
+                self.gui.theme = choice;
+                self.mark_gui_dirty();
             }
             Action::SaveConfig(config) => self.backend.send(Command::SaveConfig(*config)),
             Action::SetApiPassword(password) => {
@@ -1071,6 +1079,7 @@ mod tests {
     use seedfast_core::secret::Memory;
 
     use super::*;
+    use crate::theme::ThemeChoice;
 
     const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -1359,5 +1368,30 @@ mod tests {
         app.apply_actions(&egui::Context::default());
 
         assert_eq!(app.close, CloseIntent::Quit);
+    }
+
+    #[test]
+    fn a_chosen_theme_is_the_one_the_window_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.handle_event(Event::SystemDark(true));
+
+        app.actions.push(Action::SetTheme(ThemeChoice::Light));
+        app.apply_actions(&egui::Context::default());
+
+        assert_eq!(app.window_colour(), Palette::light().window);
+        assert_eq!(app.view_model().theme, ThemeChoice::Light);
+    }
+
+    #[test]
+    fn without_a_noctalia_file_the_window_follows_the_desktop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+
+        app.handle_event(Event::SystemDark(false));
+        assert_eq!(app.window_colour(), Palette::light().window);
+
+        app.handle_event(Event::SystemDark(true));
+        assert_eq!(app.window_colour(), Palette::dark().window);
     }
 }

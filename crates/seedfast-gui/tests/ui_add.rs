@@ -365,10 +365,10 @@ fn unticking_the_only_file_turns_add_off() {
 fn the_box_of_the_torrent_sets_every_file() {
     let mut harness = sheet(with_source(three_files()), &[]);
 
-    click(&mut harness, "Download Big Buck Bunny");
+    click(&mut harness, "Download all files");
     assert!(add_is_off(&harness));
 
-    click(&mut harness, "Download Big Buck Bunny");
+    click(&mut harness, "Download all files");
     click(&mut harness, "Add");
 
     assert_eq!(actions(&harness), [confirm(Some(&[0, 1, 2]), false)]);

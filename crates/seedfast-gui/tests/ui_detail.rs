@@ -130,9 +130,10 @@ fn keeps(files: &[usize]) -> Action {
 }
 
 #[test]
-fn only_the_top_folder_starts_open() {
+fn the_torrents_own_folder_has_no_row() {
     let harness = with_files(two_seasons(&[]));
 
+    assert!(harness.query_by_label("Download Show").is_none());
     assert!(harness.query_by_label("Download Show/Season 1").is_some());
     assert!(harness.query_by_label("Download Show/Season 2").is_some());
     assert!(
@@ -140,6 +141,63 @@ fn only_the_top_folder_starts_open() {
             .query_by_label("Download Show/Season 1/e1.mkv")
             .is_none()
     );
+}
+
+#[test]
+fn the_first_row_counts_the_files_and_their_size() {
+    let harness = with_files(two_seasons(&[]));
+
+    harness.get_by_label("3 files");
+    harness.get_by_label("3.0 MB");
+}
+
+#[test]
+fn one_file_reads_as_one_file() {
+    let harness = with_files(vec![file(0, "Ubuntu/ubuntu.iso", true)]);
+
+    harness.get_by_label("1 file");
+    harness.get_by_label("Download Ubuntu/ubuntu.iso");
+    assert!(harness.query_by_label("Download Ubuntu").is_none());
+}
+
+#[test]
+fn larger_entries_come_first_and_a_folder_counts_what_is_inside() {
+    let sized = |index: usize, path: &str, size: u64| FileEntry {
+        size,
+        done: 0,
+        ..file(index, path, true)
+    };
+    let harness = with_files(vec![
+        sized(0, "Show/a.txt", 1_000),
+        sized(1, "Show/Alpha/s.srt", 500),
+        sized(2, "Show/big.mkv", 3_000_000),
+        sized(3, "Show/Zeta/x.mkv", 2_000_000),
+        sized(4, "Show/Zeta/y.mkv", 2_000_000),
+    ]);
+    let top = |path: &str| {
+        harness
+            .get_by_label(&format!("Download Show/{path}"))
+            .rect()
+            .top()
+    };
+
+    assert!(top("Zeta") < top("big.mkv"));
+    assert!(top("big.mkv") < top("a.txt"));
+    assert!(top("a.txt") < top("Alpha"));
+}
+
+#[test]
+fn the_percent_column_leaves_once_the_torrent_is_complete() {
+    let half_done = || DetailData {
+        files: vec![file(0, "a.mkv", true), file(1, "b.mkv", true)],
+        ..detail_data(HASH)
+    };
+
+    let downloading = open(DetailTab::Files, Some(half_done()), State::Downloading);
+    let complete = open(DetailTab::Files, Some(half_done()), State::Uploading);
+
+    assert!(downloading.query_all_by_label("50%").count() > 0);
+    assert_eq!(complete.query_all_by_label("50%").count(), 0);
 }
 
 #[test]
@@ -208,21 +266,21 @@ fn a_folder_holding_every_wanted_file_cannot_be_skipped() {
 }
 
 #[test]
-fn the_box_for_the_whole_torrent_cannot_be_unticked() {
+fn the_first_row_cannot_be_cleared_while_every_file_is_wanted() {
     let mut harness = with_files(two_seasons(&[]));
 
-    click(&mut harness, "Download Show");
+    click(&mut harness, "Download all files");
 
     assert!(harness.state().actions.is_empty());
 }
 
 #[test]
-fn files_at_the_top_hang_from_a_row_named_after_the_torrent() {
-    let mut harness = with_files(vec![file(0, "a.mkv", true), file(1, "b.mkv", false)]);
+fn the_first_row_wants_every_file() {
+    let mut harness = with_files(two_seasons(&[1]));
 
-    click(&mut harness, "Download Ubuntu");
+    click(&mut harness, "Download all files");
 
-    assert_eq!(harness.state().actions, [keeps(&[0, 1])]);
+    assert_eq!(harness.state().actions, [keeps(&[0, 1, 2])]);
 }
 
 #[test]
@@ -279,18 +337,6 @@ fn tabs_switch() {
     assert_eq!(
         harness.state().actions,
         [Action::SelectDetailTab(DetailTab::Peers)]
-    );
-}
-
-#[test]
-fn the_options_tab_is_reachable() {
-    let mut harness = open(DetailTab::General, None, State::Downloading);
-
-    click(&mut harness, "Options");
-
-    assert_eq!(
-        harness.state().actions,
-        [Action::SelectDetailTab(DetailTab::Options)]
     );
 }
 
@@ -384,6 +430,32 @@ fn a_finished_torrent_shows_seeding_time_and_no_bars() {
 }
 
 #[test]
+fn the_header_has_the_name_and_nothing_about_progress() {
+    let harness = open(
+        DetailTab::Peers,
+        Some(detail_data(HASH)),
+        State::Downloading,
+    );
+
+    harness.get_by_label("Ubuntu");
+    assert!(harness.query_by_label("Download progress").is_none());
+    assert!(harness.query_by_label_contains("of 1.5 GB").is_none());
+}
+
+#[test]
+fn a_stalled_download_reads_its_word_and_percent_without_a_bar() {
+    let harness = open(
+        DetailTab::General,
+        Some(detail_data(HASH)),
+        State::StalledDl,
+    );
+
+    harness.get_by_label("Stalled");
+    harness.get_by_label("40%");
+    assert!(harness.query_by_label("Download progress").is_none());
+}
+
+#[test]
 fn show_more_reveals_the_info_hash_and_show_less_hides_it() {
     let mut harness = open(DetailTab::General, None, State::Downloading);
     assert!(harness.query_by_label("Info hash").is_none());
@@ -438,9 +510,9 @@ fn trackers_list_their_urls() {
 
 #[test]
 fn move_data_asks_for_a_folder_for_this_torrent() {
-    let mut harness = open(DetailTab::Options, None, State::Downloading);
+    let mut harness = open(DetailTab::General, None, State::Downloading);
 
-    click(&mut harness, "Move Data…");
+    click(&mut harness, "Move…");
 
     assert_eq!(
         harness.state().actions,
@@ -454,7 +526,7 @@ fn with_tags(own: &[&str], elsewhere: &[&str]) -> Harness<'static, Frame> {
         ..torrent(hash, "Ubuntu", State::Downloading)
     };
     let vm = view_model(vec![tagged(HASH, own), tagged("bbbb", elsewhere)], &[]);
-    show_detail(vm, HASH, DetailTab::Options, None)
+    show_detail(vm, HASH, DetailTab::General, None)
 }
 
 fn tag_set(tag: &str) -> BTreeSet<String> {
@@ -522,7 +594,7 @@ fn choosing_a_category_sets_it_on_this_torrent() {
         vec![torrent(HASH, "Ubuntu", State::Downloading)],
         &["Movies", "Music"],
     );
-    let mut harness = show_detail(vm, HASH, DetailTab::Options, None);
+    let mut harness = show_detail(vm, HASH, DetailTab::General, None);
 
     harness
         .get_by_role_and_label(Role::ComboBox, "Category")
@@ -544,7 +616,7 @@ fn choosing_uncategorized_clears_the_category() {
     let mut categorized = torrent(HASH, "Ubuntu", State::Downloading);
     categorized.category = "Movies".into();
     let vm = view_model(vec![categorized], &["Movies"]);
-    let mut harness = show_detail(vm, HASH, DetailTab::Options, None);
+    let mut harness = show_detail(vm, HASH, DetailTab::General, None);
 
     harness
         .get_by_role_and_label(Role::ComboBox, "Category")

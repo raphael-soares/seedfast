@@ -1,6 +1,7 @@
 //! The settings window: a list of panes on the left, the chosen pane on the
 //! right. Every change sends the whole configuration at once.
 
+use std::borrow::Cow;
 use std::net::IpAddr;
 
 use egui::{Context, Id, Key, RichText, Ui};
@@ -17,7 +18,7 @@ use super::{
 };
 use crate::icons::Icon;
 use crate::snapshot::Snapshot;
-use crate::theme::{self, Palette, size, space};
+use crate::theme::{self, Palette, ThemeChoice, size, space};
 
 const TITLE: &str = "Settings";
 const KB: u64 = 1000;
@@ -29,8 +30,9 @@ const SKIP_PATTERNS: &str = "Skip files named";
 
 type LimitSetter = fn(&mut Config, Option<u64>);
 
-const PANES: [(SettingsPane, &str, Icon); 7] = [
+const PANES: [(SettingsPane, &str, Icon); 8] = [
     (SettingsPane::General, "General", Icon::Settings),
+    (SettingsPane::Appearance, "Appearance", Icon::Palette),
     (SettingsPane::Connection, "Connection", Icon::Globe),
     (SettingsPane::Speed, "Speed", Icon::Gauge),
     (SettingsPane::Seeding, "Seeding", Icon::ArrowUp),
@@ -117,10 +119,14 @@ fn pane(ui: &mut Ui, vm: &ViewModel, settings: &SettingsView, drafts: &mut Draft
     );
     let mut actions = Vec::new();
     let Some(config) = &vm.config else {
-        note(
-            ui,
-            "Settings are available once the torrent engine has started.",
-        );
+        if settings.pane == SettingsPane::Appearance {
+            appearance(ui, vm, &mut actions);
+        } else {
+            note(
+                ui,
+                "Settings are available once the torrent engine has started.",
+            );
+        }
         return actions;
     };
     let mut pane = Pane {
@@ -131,6 +137,7 @@ fn pane(ui: &mut Ui, vm: &ViewModel, settings: &SettingsView, drafts: &mut Draft
     };
     match settings.pane {
         SettingsPane::General => pane.general(ui),
+        SettingsPane::Appearance => appearance(ui, vm, pane.actions),
         SettingsPane::Connection => pane.connection(ui),
         SettingsPane::Speed => pane.speed(ui),
         SettingsPane::Seeding => pane.seeding(ui),
@@ -150,6 +157,58 @@ fn note(ui: &mut Ui, text: &str) {
             .font(theme::callout())
             .color(palette.secondary),
     );
+}
+
+fn appearance(ui: &mut Ui, vm: &ViewModel, actions: &mut Vec<Action>) {
+    const BUILT_IN: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+    let files = &vm.themes.names;
+    // A named theme whose file is gone draws as System, so it reads as System.
+    let current = match &vm.theme {
+        ThemeChoice::Named(file) if !files.contains(file) => &ThemeChoice::System,
+        choice => choice,
+    };
+    let shown = theme_label(current);
+    setting_row(ui, "Theme", None, |ui| {
+        let combo = egui::ComboBox::from_id_salt("settings-theme")
+            .selected_text(shown.as_ref())
+            .width(size::SETTING_COMBO)
+            .show_ui(ui, |ui| {
+                let named = files.iter().cloned().map(ThemeChoice::Named);
+                for choice in BUILT_IN.into_iter().chain(named) {
+                    let selected = choice == *current;
+                    let label = ui.selectable_label(selected, theme_label(&choice));
+                    if label.clicked() && !selected {
+                        actions.push(Action::SetTheme(choice));
+                    }
+                }
+            });
+        combo.response.widget_info(|| {
+            let mut info = egui::WidgetInfo::new(egui::WidgetType::ComboBox);
+            info.label = Some("Theme".to_owned());
+            info.current_text_value = Some(shown.to_string());
+            info
+        });
+    });
+    for error in &vm.themes.errors {
+        inline_error(ui, error);
+    }
+}
+
+fn theme_label(choice: &ThemeChoice) -> Cow<'_, str> {
+    let file = match choice {
+        ThemeChoice::System => return Cow::Borrowed("System"),
+        ThemeChoice::Light => return Cow::Borrowed("Light"),
+        ThemeChoice::Dark => return Cow::Borrowed("Dark"),
+        ThemeChoice::Named(file) => file,
+    };
+    let name = theme::display_name(file);
+    let mut letters = name.chars();
+    match letters.next() {
+        Some(first) if first.is_lowercase() => {
+            Cow::Owned(first.to_uppercase().chain(letters).collect())
+        }
+        _ => Cow::Borrowed(name),
+    }
 }
 
 fn heading(ui: &mut Ui, text: &str) {
