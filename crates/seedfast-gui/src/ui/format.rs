@@ -4,20 +4,41 @@ use seedfast_core::import::Source;
 
 const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
 
-/// A size in decimal units: `512 B`, `1.8 GB`.
-#[must_use]
+/// The value and the index of its unit, in decimal units.
 #[allow(clippy::cast_precision_loss)] // sizes shown with one decimal
-pub fn bytes(count: u64) -> String {
+fn scaled(count: u64) -> (f64, usize) {
     let mut value = count as f64;
     let mut unit = 0;
     while value >= 1000.0 && unit < UNITS.len() - 1 {
         value /= 1000.0;
         unit += 1;
     }
+    (value, unit)
+}
+
+/// A size in decimal units: `512 B`, `1.8 GB`.
+#[must_use]
+pub fn bytes(count: u64) -> String {
+    let (value, unit) = scaled(count);
     if unit == 0 {
         format!("{count} B")
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// The room left on a disk, rounded down so it never promises more than
+/// there is: `412 GB free`, `18.4 GB free`.
+#[must_use]
+pub fn free(count: u64) -> String {
+    let (value, unit) = scaled(count);
+    let unit_name = UNITS[unit];
+    if unit == 0 {
+        format!("{count} B free")
+    } else if value >= 100.0 {
+        format!("{:.0} {unit_name} free", value.floor())
+    } else {
+        format!("{:.1} {unit_name} free", (value * 10.0).floor() / 10.0)
     }
 }
 
@@ -95,6 +116,14 @@ mod tests {
         assert_eq!(bytes(12_400_000), "12.4 MB");
         assert_eq!(bytes(4_300_000_000), "4.3 GB");
         assert_eq!(speed(12_000_000), "12.0 MB/s");
+    }
+
+    #[test]
+    fn free_space_is_rounded_down_to_three_digits() {
+        assert_eq!(free(412_960_000_000), "412 GB free");
+        assert_eq!(free(18_460_000_000), "18.4 GB free");
+        assert_eq!(free(1_990_000_000_000), "1.9 TB free");
+        assert_eq!(free(512), "512 B free");
     }
 
     #[test]

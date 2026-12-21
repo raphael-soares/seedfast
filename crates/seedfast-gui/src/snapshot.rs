@@ -17,6 +17,8 @@ pub struct Snapshot {
     pub category_folders: Vec<(String, Option<PathBuf>)>,
     /// Where a torrent without a category folder goes.
     pub default_dir: PathBuf,
+    /// Bytes left on the disk that holds `default_dir`.
+    pub free_space: Option<u64>,
 }
 
 impl Snapshot {
@@ -34,6 +36,7 @@ impl Snapshot {
             server,
             category_folders: Vec::new(),
             default_dir: PathBuf::new(),
+            free_space: None,
         }
     }
 

@@ -74,6 +74,26 @@ fn tagged(hash: &str, name: &str, tag: &str) -> Torrent {
 }
 
 #[test]
+fn the_sidebar_foot_shows_the_free_space_of_the_download_disk() {
+    let mut vm = view_model(Vec::new(), &[]);
+    std::sync::Arc::make_mut(vm.snapshot.as_mut().unwrap()).free_space = Some(412_300_000_000);
+    let mut harness = sidebar(vm);
+
+    harness.run();
+
+    harness.get_by_label("412 GB free");
+}
+
+#[test]
+fn the_sidebar_foot_says_nothing_about_a_disk_it_could_not_ask() {
+    let mut harness = sidebar(view_model(Vec::new(), &[]));
+
+    harness.run();
+
+    assert!(harness.query_by_label_contains("free").is_none());
+}
+
+#[test]
 fn a_tag_with_no_torrent_shows_in_the_sidebar() {
     let mut vm = view_model(Vec::new(), &[]);
     let snapshot = std::sync::Arc::make_mut(vm.snapshot.as_mut().unwrap());

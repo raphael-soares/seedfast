@@ -5407,6 +5407,7 @@ dependencies = [
  "log",
  "oo7",
  "reqwest",
+ "rustix 1.1.6",
  "rustls",
  "serde",
  "serde_ignored",

@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod config;
 pub mod control;
+pub mod disk;
 pub mod engine;
 pub mod import;
 pub mod magnet;
