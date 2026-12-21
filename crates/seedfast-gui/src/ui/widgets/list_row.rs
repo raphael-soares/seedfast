@@ -33,3 +33,16 @@ pub fn list_row(ui: &mut Ui, height: f32, content: impl FnOnce(&mut Ui)) -> egui
     focus_ring(ui, &response, radius::CARD);
     response
 }
+
+/// A column of fixed size inside a row; `Align::Max` hugs its right edge.
+pub fn row_cell(ui: &mut Ui, size: Vec2, align: Align, content: impl FnOnce(&mut Ui)) {
+    let layout = if align == Align::Max {
+        Layout::right_to_left(Align::Center)
+    } else {
+        Layout::left_to_right(Align::Center)
+    };
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_width(size.x);
+        content(ui);
+    });
+}

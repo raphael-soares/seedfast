@@ -4,6 +4,7 @@
 pub mod add_sheet;
 pub mod delete;
 pub mod detail;
+pub mod file_tree;
 pub mod format;
 pub mod list;
 pub mod log;

@@ -32,7 +32,7 @@ pub use dialog::{DialogFrame, dialog, dialog_with_header, header_row};
 pub use empty_state::{EmptyState, EmptyStateChoice, empty_state, empty_state_with};
 pub use icon_button::icon_button;
 pub use inline_error::inline_error;
-pub use list_row::list_row;
+pub use list_row::{list_row, row_cell};
 pub use progress_bar::progress_bar;
 pub use segmented::segmented;
 pub use setting_row::setting_row;

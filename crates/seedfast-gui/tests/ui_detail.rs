@@ -7,7 +7,7 @@ use std::sync::Arc;
 use common::{Frame, harness, torrent, view_model};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use seedfast_core::engine::{FileEntry, Peer};
 use seedfast_core::model::State;
 use seedfast_gui::backend::Op;
@@ -107,6 +107,135 @@ fn last_wanted_file_cannot_be_skipped() {
     click(&mut harness, "Download a.mkv");
 
     assert!(harness.state().actions.is_empty());
+}
+
+fn two_seasons(skipped: &[usize]) -> Vec<FileEntry> {
+    [
+        "Show/Season 1/e1.mkv",
+        "Show/Season 1/e2.mkv",
+        "Show/Season 2/e1.mkv",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(index, path)| file(index, path, !skipped.contains(&index)))
+    .collect()
+}
+
+fn keeps(files: &[usize]) -> Action {
+    Action::Op(Op::SetOnlyFiles {
+        hash: HASH.into(),
+        files: files.to_vec(),
+    })
+}
+
+#[test]
+fn only_the_top_folder_starts_open() {
+    let harness = with_files(two_seasons(&[]));
+
+    assert!(harness.query_by_label("Download Show/Season 1").is_some());
+    assert!(harness.query_by_label("Download Show/Season 2").is_some());
+    assert!(
+        harness
+            .query_by_label("Download Show/Season 1/e1.mkv")
+            .is_none()
+    );
+}
+
+#[test]
+fn opening_a_folder_shows_its_files_and_closing_it_hides_them() {
+    let mut harness = with_files(two_seasons(&[]));
+
+    click(&mut harness, "Expand Show/Season 1");
+
+    assert!(
+        harness
+            .query_by_label("Download Show/Season 1/e2.mkv")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("Download Show/Season 2/e1.mkv")
+            .is_none()
+    );
+
+    click(&mut harness, "Collapse Show/Season 1");
+
+    assert!(
+        harness
+            .query_by_label("Download Show/Season 1/e2.mkv")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_folder_box_skips_every_file_inside_it() {
+    let mut harness = with_files(two_seasons(&[]));
+
+    click(&mut harness, "Download Show/Season 1");
+
+    assert_eq!(harness.state().actions, [keeps(&[2])]);
+}
+
+#[test]
+fn a_folder_with_some_files_skipped_is_mixed_and_one_click_wants_them_all() {
+    let mut harness = with_files(two_seasons(&[1]));
+    let toggled = |harness: &Harness<'static, Frame>, label: &str| {
+        harness.get_by_label(label).accesskit_node().toggled()
+    };
+
+    assert_eq!(
+        toggled(&harness, "Download Show/Season 1"),
+        Some(egui::accesskit::Toggled::Mixed)
+    );
+    assert_eq!(
+        toggled(&harness, "Download Show/Season 2"),
+        Some(egui::accesskit::Toggled::True)
+    );
+
+    click(&mut harness, "Download Show/Season 1");
+
+    assert_eq!(harness.state().actions, [keeps(&[0, 1, 2])]);
+}
+
+#[test]
+fn a_folder_holding_every_wanted_file_cannot_be_skipped() {
+    let mut harness = with_files(two_seasons(&[2]));
+
+    click(&mut harness, "Download Show/Season 1");
+
+    assert!(harness.state().actions.is_empty());
+}
+
+#[test]
+fn the_box_for_the_whole_torrent_cannot_be_unticked() {
+    let mut harness = with_files(two_seasons(&[]));
+
+    click(&mut harness, "Download Show");
+
+    assert!(harness.state().actions.is_empty());
+}
+
+#[test]
+fn files_at_the_top_hang_from_a_row_named_after_the_torrent() {
+    let mut harness = with_files(vec![file(0, "a.mkv", true), file(1, "b.mkv", false)]);
+
+    click(&mut harness, "Download Ubuntu");
+
+    assert_eq!(harness.state().actions, [keeps(&[0, 1])]);
+}
+
+#[test]
+fn a_torrent_with_thousands_of_files_draws_only_the_rows_in_view() {
+    let files = (0..5_000)
+        .map(|index| file(index, &format!("Pack/{index:04}.flac"), true))
+        .collect();
+
+    let harness = with_files(files);
+
+    let drawn = harness
+        .query_all_by_label_contains("Download Pack/")
+        .count();
+    assert!((1..100).contains(&drawn), "{drawn} rows drawn");
 }
 
 #[test]
