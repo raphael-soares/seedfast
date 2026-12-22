@@ -88,20 +88,6 @@ fn the_sidebar_has_no_tracker_section_and_no_foot() {
 }
 
 #[test]
-fn a_tag_with_no_torrent_shows_in_the_sidebar() {
-    let mut vm = view_model(Vec::new(), &[]);
-    let snapshot = std::sync::Arc::make_mut(vm.snapshot.as_mut().unwrap());
-    snapshot.tags = vec!["library".into()];
-    let mut harness = sidebar(vm);
-    harness.run();
-
-    harness.get_by_label("Tags").click();
-    harness.run();
-
-    harness.get_by_label("library");
-}
-
-#[test]
 fn a_category_shows_its_children_once_it_is_clicked() {
     let mut harness = sidebar(library());
     harness.run();
@@ -297,20 +283,12 @@ fn status_comes_back_once_a_torrent_stops_seeding() {
 }
 
 #[test]
-fn tags_wait_folded_until_their_title_is_clicked() {
+fn the_sidebar_has_no_tag_section() {
     let mut harness = sidebar(view_model(vec![tagged("aa", "Alpha", "library")], &[]));
     harness.run();
 
+    assert!(harness.query_by_label("Tags").is_none());
     assert!(harness.query_by_label("library").is_none());
-    harness.get_by_label("Tags").click();
-    harness.run();
-    harness.get_by_label("library").click();
-    harness.run();
-
-    assert_eq!(
-        harness.state().actions,
-        [Action::SelectFilter(Filter::Tag("library".into()))]
-    );
 }
 
 #[test]

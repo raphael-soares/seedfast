@@ -1,7 +1,5 @@
-//! The filters on the left: status, the category tree and tags, with the
+//! The filters on the left: status and the category tree, with the
 //! window menu on top.
-
-use std::collections::BTreeSet;
 
 use egui::{Frame, Id, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use seedfast_core::model::{CategoryNode, Filter, StateFilter, Torrent};
@@ -27,7 +25,6 @@ pub const ALL: &str = "All Torrents";
 pub const UNCATEGORIZED: &str = "Uncategorized";
 pub const STATUS: &str = "Status";
 pub const CATEGORIES: &str = "Categories";
-pub const TAGS: &str = "Tags";
 
 const STATES: [StateFilter; 4] = [
     StateFilter::Downloading,
@@ -72,7 +69,6 @@ pub fn show(ui: &mut Ui, vm: &ViewModel) -> Vec<Action> {
                     sidebar.all(ui);
                     sidebar.states(ui);
                     sidebar.categories(ui);
-                    sidebar.tags(ui);
                     let resting = sidebar.spring.take();
                     spring(ui, resting);
                 });
@@ -252,7 +248,7 @@ impl Sidebar<'_> {
                 egui::Rect::from_center_size(center, Vec2::splat(CHEVRON)),
             );
         }
-        Section { open, id, response }
+        Section { open, response }
     }
 
     fn states(&mut self, ui: &mut Ui) {
@@ -341,6 +337,7 @@ impl Sidebar<'_> {
             title: &node.name,
             selected: exact || hidden_inside,
             depth,
+            fold: has_children.then_some(open),
             draggable: true,
             ..SidebarRow::default()
         };
@@ -401,51 +398,10 @@ impl Sidebar<'_> {
             }));
         }
     }
-
-    fn tags(&mut self, ui: &mut Ui) {
-        if self.snapshot.tags.is_empty() {
-            return;
-        }
-        let inside = matches!(self.vm.filter, Filter::Tag(_) | Filter::Untagged);
-        let section = self.section(ui, TAGS, false, inside);
-        if !section.open {
-            if section
-                .response
-                .dnd_hover_payload::<DraggedTorrents>()
-                .is_some()
-            {
-                outline(ui, &section.response, self.palette);
-                self.rest_on(&section.response, true, section.id);
-            }
-            return;
-        }
-        for tag in &self.snapshot.tags {
-            let row = SidebarRow {
-                icon: Some(Icon::Tag),
-                title: tag,
-                selected: self.vm.filter == Filter::Tag(tag.clone()),
-                ..SidebarRow::default()
-            };
-            let response = sidebar_row(ui, &row);
-            if response.clicked() {
-                self.select(Filter::Tag(tag.clone()));
-            }
-            if response.dnd_hover_payload::<DraggedTorrents>().is_some() {
-                outline(ui, &response, self.palette);
-                if let Some(dragged) = response.dnd_release_payload::<DraggedTorrents>() {
-                    self.actions.push(Action::Op(Op::AddTags {
-                        hashes: dragged.0.clone(),
-                        tags: BTreeSet::from([tag.clone()]),
-                    }));
-                }
-            }
-        }
-    }
 }
 
 struct Section {
     open: bool,
-    id: Id,
     response: egui::Response,
 }
 

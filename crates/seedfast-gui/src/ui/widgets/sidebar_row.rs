@@ -21,12 +21,16 @@ pub struct SidebarRow<'a> {
     pub depth: usize,
     /// Icon and count in the danger colour.
     pub danger: bool,
+    /// For a row with rows below it: whether they show, drawn as a chevron
+    /// at the trailing edge.
+    pub fold: Option<bool>,
     /// The row can be dragged.
     pub draggable: bool,
 }
 
 /// How far each tree level moves right.
 const INDENT: f32 = 14.0;
+const CHEVRON: f32 = 12.0;
 
 /// A selectable sidebar entry. The title is its accessible name.
 pub fn sidebar_row(ui: &mut Ui, row: &SidebarRow<'_>) -> egui::Response {
@@ -95,9 +99,20 @@ pub fn sidebar_row(ui: &mut Ui, row: &SidebarRow<'_>) -> egui::Response {
             None if row.depth == 0 => inner.left() + size::ICON + 10.0,
             None => inner.left() + space::XS,
         };
-        let trailing = count
+        let mut trailing = count
             .as_ref()
             .map_or(0.0, |galley| galley.size().x + space::S);
+        if let Some(open) = row.fold {
+            trailing += CHEVRON + space::S;
+            let icon = if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            let x = inner.right() - trailing + space::S + CHEVRON / 2.0;
+            let center = egui::pos2(x, rect.center().y);
+            paint_icon(ui, icon, center, CHEVRON, palette.dim);
+        }
         let text_width = (inner.right() - trailing - text_x).max(0.0);
         let ink = if lit { palette.text } else { palette.secondary };
         paint_text(
