@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/raphael-soares/seedfast/compare/v0.5.1...v0.5.2) (2026-12-22)
+
+
+### Bug fixes
+
+* **ui:** column widths, sidebar tags and category arrows ([#20](https://github.com/raphael-soares/seedfast/issues/20)) ([a50c800](https://github.com/raphael-soares/seedfast/commit/a50c8000c0eb8881c34dc954c4ad0690f828360e))
+
 ## [0.5.1](https://github.com/raphael-soares/seedfast/compare/v0.5.0...v0.5.1) (2026-12-21)
 
 
