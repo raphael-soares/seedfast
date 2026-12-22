@@ -194,17 +194,32 @@ fn right_aligned(column: Column) -> bool {
     )
 }
 
-/// The width of the Name column and of each other one. Name takes its
-/// share of `total`; the others split what the gaps between columns leave.
+/// How much of the shared width a column takes, relative to the others.
+/// Progress holds a bar and a percent; Status holds one short word.
+fn weight(column: Column) -> f32 {
+    match column {
+        Column::Progress => 1.5,
+        Column::Status => 0.75,
+        _ => 1.0,
+    }
+}
+
+/// The width of the Name column and the width of one unit of weight. Name
+/// takes its share of `total`; the others split by weight what the gaps
+/// between columns leave.
 #[allow(clippy::cast_precision_loss)] // a handful of columns
-fn widths(total: f32, columns: usize, gap: f32) -> (f32, f32) {
-    let others = columns.saturating_sub(1);
-    if others == 0 {
+fn widths(total: f32, columns: &[Column], gap: f32) -> (f32, f32) {
+    let others: f32 = columns
+        .iter()
+        .filter(|c| **c != Column::Name)
+        .map(|c| weight(*c))
+        .sum();
+    if others == 0.0 {
         return (total, 0.0);
     }
     let name = total * NAME_SHARE;
-    let shared = total - name - gap * others as f32;
-    (name, (shared / others as f32).max(0.0))
+    let shared = total - name - gap * columns.len().saturating_sub(1) as f32;
+    (name, (shared / others).max(0.0))
 }
 
 fn table(
@@ -225,7 +240,7 @@ fn table(
         ui.style_mut().interaction.selectable_labels = false;
         ui.spacing_mut().item_spacing.x = space::S;
         let total = ui.available_width() - ui.spacing().scroll.allocated_width();
-        let (name, other) = widths(total, columns.len(), space::S);
+        let (name, unit) = widths(total, columns, space::S);
         let mut builder = TableBuilder::new(ui)
             .id_salt(("seedfast-list", columns))
             .sense(Sense::click_and_drag())
@@ -233,7 +248,11 @@ fn table(
             .auto_shrink([false, false])
             .cell_layout(Layout::left_to_right(Align::Center));
         for column in columns {
-            let width = if *column == Column::Name { name } else { other };
+            let width = if *column == Column::Name {
+                name
+            } else {
+                unit * weight(*column)
+            };
             builder = builder.column(TableColumn::exact(width).clip(true));
         }
         builder
@@ -915,16 +934,31 @@ mod tests {
 
     #[test]
     fn the_name_takes_forty_percent_and_the_rest_is_shared() {
-        assert!(close(widths(1000.0, 6, 0.0), (400.0, 120.0)));
+        let columns = [Column::Name, Column::Size, Column::Seeds, Column::Peers];
+        assert!(close(widths(1000.0, &columns, 0.0), (400.0, 200.0)));
     }
 
     #[test]
     fn the_name_alone_takes_everything() {
-        assert!(close(widths(1000.0, 1, 8.0), (1000.0, 0.0)));
+        assert!(close(widths(1000.0, &[Column::Name], 8.0), (1000.0, 0.0)));
     }
 
     #[test]
     fn the_gaps_come_out_of_the_shared_part() {
-        assert!(close(widths(1000.0, 3, 10.0), (400.0, 290.0)));
+        let columns = [Column::Name, Column::Size, Column::Seeds];
+        assert!(close(widths(1000.0, &columns, 10.0), (400.0, 290.0)));
+    }
+
+    #[test]
+    fn progress_is_wider_than_status() {
+        let columns = [Column::Name, Column::Progress, Column::Status];
+        let (_, unit) = widths(1000.0, &columns, 0.0);
+        assert!(close(
+            (
+                unit * weight(Column::Progress),
+                unit * weight(Column::Status)
+            ),
+            (400.0, 200.0)
+        ));
     }
 }
