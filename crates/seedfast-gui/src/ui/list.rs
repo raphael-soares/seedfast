@@ -195,11 +195,11 @@ fn right_aligned(column: Column) -> bool {
 }
 
 /// How much of the shared width a column takes, relative to the others.
-/// Progress holds a bar and a percent; Status holds one short word.
+/// Progress holds a bar and a percent; Status holds a word, or a bar while
+/// downloading, with the percent beside it.
 fn weight(column: Column) -> f32 {
     match column {
         Column::Progress => 1.5,
-        Column::Status => 0.75,
         _ => 1.0,
     }
 }
@@ -950,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn progress_is_wider_than_status() {
+    fn progress_takes_more_than_status() {
         let columns = [Column::Name, Column::Progress, Column::Status];
         let (_, unit) = widths(1000.0, &columns, 0.0);
         assert!(close(
@@ -958,7 +958,7 @@ mod tests {
                 unit * weight(Column::Progress),
                 unit * weight(Column::Status)
             ),
-            (400.0, 200.0)
+            (360.0, 240.0)
         ));
     }
 }
