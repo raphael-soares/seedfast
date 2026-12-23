@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 const SCHEMA: &str = "io.github.raphael_soares.seedfast.Password";
@@ -44,12 +44,23 @@ fn label(url: &str) -> String {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Keyring;
 
+// The portal connection is opened once per process and its reader task lives
+// on the runtime of the first call. A runtime per call ends that task with the
+// call, and every later one waits for an answer nobody reads.
+static RUNTIME: LazyLock<Result<tokio::runtime::Runtime, String>> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("seedfast-keyring")
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())
+});
+
 impl Keyring {
     fn run<T>(call: impl AsyncFnOnce(oo7::Keyring) -> oo7::Result<T>) -> Result<T, SecretError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| SecretError::Unavailable(err.to_string()))?;
+        let runtime = RUNTIME
+            .as_ref()
+            .map_err(|err| SecretError::Unavailable(err.clone()))?;
         runtime.block_on(async {
             let work = async { call(oo7::Keyring::new().await?).await };
             match tokio::time::timeout(LOCKED_WAIT, work).await {
