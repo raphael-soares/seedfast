@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.3](https://github.com/raphael-soares/seedfast/compare/v0.5.2...v0.5.3) (2026-12-23)
+
+
+### Bug fixes
+
+* **keyring:** answer every password call, not only the first ([#19](https://github.com/raphael-soares/seedfast/issues/19)) ([34206a6](https://github.com/raphael-soares/seedfast/commit/34206a63e2a7c3c4ec69cf0b13dbd52de9bb148b))
+
 ## [0.5.2](https://github.com/raphael-soares/seedfast/compare/v0.5.1...v0.5.2) (2026-12-22)
 
 
