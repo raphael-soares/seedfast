@@ -14,9 +14,9 @@
 - Never log the password, the `SID` cookie or a full magnet URI (log the info hash).
 - All UI text is English. Buttons use Title Case and a verb, with `…` when they ask for more input.
 - No em or en dashes anywhere (code, comments, docs, commits).
-- Comments default to zero; see the `comentarios` skill. Structural decisions go in `docs/adr/`.
+- Comments default to zero; see the `code-comments` skill. Structural decisions go in `docs/adr/`.
 - Commits follow Conventional Commits and carry no `Co-Authored-By`; lefthook enforces both.
-- Tests assert observable behaviour (see the `testes` skill). Core tests run a real librqbit session on loopback; API tests send recorded Radarr and Sonarr request shapes; GUI tests go through the accessibility tree with `egui_kittest`.
+- Tests assert observable behaviour (see the `writing-tests` skill). Core tests run a real librqbit session on loopback; API tests send recorded Radarr and Sonarr request shapes; GUI tests go through the accessibility tree with `egui_kittest`.
 - Definition of done: `just check` is green and the new behaviour has a test.
 - The generic GUI code (theme, icons, widgets, instance, window state) is copied from syncfast, not shared through a crate (ADR 0004). A fix in one copy is ported by hand to the other.
 - A magnet never enters librqbit until its metadata is in hand (ADR 0005); do not call `Session::delete` on a torrent without metadata.
