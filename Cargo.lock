@@ -5365,7 +5365,7 @@ dependencies = [
 
 [[package]]
 name = "seedfast-api"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "axum",
  "getrandom 0.4.4",
@@ -5385,7 +5385,7 @@ dependencies = [
 
 [[package]]
 name = "seedfast-cli"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "clap",
  "librqbit",
@@ -5397,7 +5397,7 @@ dependencies = [
 
 [[package]]
 name = "seedfast-core"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "anyhow",
  "fastframe-file",
@@ -5424,7 +5424,7 @@ dependencies = [
 
 [[package]]
 name = "seedfast-gui"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "anyhow",
  "eframe",

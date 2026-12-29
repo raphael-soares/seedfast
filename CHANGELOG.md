@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.4](https://github.com/raphael-soares/seedfast/compare/v0.5.3...v0.5.4) (2026-12-29)
+
+
+### Bug fixes
+
+* **deps:** update zbus to 5.19.2 for RUSTSEC-2026-0724 ([2ebdb0c](https://github.com/raphael-soares/seedfast/commit/2ebdb0c387010797e788b0fdb1c0c74b6dbcec94))
+
+
+### Documentation
+
+* point at renamed skills ([d214079](https://github.com/raphael-soares/seedfast/commit/d214079cbff47b32b429430b48d926c9c65dbfb8))
+
 ## [0.5.3](https://github.com/raphael-soares/seedfast/compare/v0.5.2...v0.5.3) (2026-12-23)
 
 
